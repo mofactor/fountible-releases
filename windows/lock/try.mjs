@@ -741,22 +741,31 @@ export async function tryAll({ made, room, disks, later, share, keep = () => und
     note("files with lists of their own that a program could make", made);
   });
 
-  // What a program of his can leave to be in the way of the next one.
-  await part("no file or folder stops the next start", async () => {
+  // What a program of his can leave to be in the way of the next one. Each time
+  // the folder's own right goes, so that the next start gives all of them again.
+  await part("no file stops the next start", async () => {
     const own = path.join(place("things", "five"), "work");
     fs.mkdirSync(own, { recursive: true });
     const profile = box("five", { folder: own });
     const made = await go({ profile, program: reach, args: ["stubborn", own], cwd: temp });
-    // Each folder in the last one, deeper than a program's stack goes by itself.
-    const deep = await script("const fs = require('node:fs'), root = '\\\\\\\\?\\\\' + process.argv[1]; let at = root, made = 0; try { for (; made < 9000; made += 1) fs.mkdirSync(at += '\\\\d'); } catch (error) { console.error(error.code); } console.log(made)", { profile, args: [own], cwd: temp, limitMs: 60_000 });
-    note("folders in folders", Number(deep.out) || said(deep));
-    // The folder's own right goes, so the next start gives all of them again.
-    const taken = await time("taking a right back in a deep folder", () => lock.takeBack("five", own, run));
-    const next = await time("a start in a deep folder", () => script("require('node:fs').writeFileSync('still.txt', 'his'); console.log('starts')", { profile, cwd: own, limitMs: 60_000 }));
-    must("no file or folder stops the next start", made.code === 0 && Number(deep.out) > 2000 && next.out.trim() === "starts", { made: said(made), deep: said(deep), next: said(next) });
-    note("such a folder's rights can all be taken back", taken);
+    note("a file that lets nobody at its rights has them all taken back", await lock.takeBack("five", own, run));
+    const next = await script("console.log('starts')", { profile, cwd: own });
+    must("no file stops the next start", made.code === 0 && next.out.trim() === "starts", { made: said(made), next: said(next) });
+  });
+
+  // Each folder in the last one: about 1300 are as deep as a program's stack goes by itself.
+  await part("folders in folders stop no start", async () => {
+    const own = path.join(place("things", "six"), "work");
+    fs.mkdirSync(own, { recursive: true });
+    const profile = box("six", { folder: own });
+    const deep = await time("making folders in folders", () => script("const fs = require('node:fs'), began = Date.now(); let at = '\\\\\\\\?\\\\' + process.argv[1], made = 0; try { for (; made < 3000 && Date.now() - began < 30000; made += 1) fs.mkdirSync(at += '\\\\d'); } catch (error) { console.error(error.code); } console.log(made)", { profile, args: [own], cwd: temp, limitMs: 60_000 }));
+    const count = Number(deep.out);
+    note("folders in folders", count || said(deep));
+    const taken = await time("taking their rights back", () => lock.takeBack("six", own, run));
+    const next = await time("giving them again", () => script("require('node:fs').writeFileSync('still.txt', 'his'); console.log('starts')", { profile, cwd: own, limitMs: 60_000 }));
+    must("folders in folders stop no start", count > 2000 && taken && next.out.trim() === "starts", { deep: count || said(deep), taken, next: said(next) });
     // From the bottom up: what removes the bench's folders at the end may not go this deep.
-    for (let left = Number(deep.out); left > 0; left -= 1) fs.rmdirSync(`\\\\?\\${own}${"\\d".repeat(left)}`);
+    for (let left = count || 0; left > 0; left -= 1) fs.rmdirSync(`\\\\?\\${own}${"\\d".repeat(left)}`);
   });
 
   await part("sharp makes a picture", async () => {

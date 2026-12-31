@@ -189,9 +189,10 @@ typedef struct {
 #define BELOW (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE)
 #define LONGEST 32768
 
+// Exactly this one: a box that may only read must not keep a right to write from before.
 static BOOL same_right(const ACCESS_ALLOWED_ACE *ace, const right_t *right) {
   return ace->Header.AceType == ACCESS_ALLOWED_ACE_TYPE && EqualSid((PSID)&ace->SidStart, right->sid) &&
-         ace->Header.AceFlags == right->flags && (ace->Mask & right->mask) == right->mask;
+         ace->Header.AceFlags == right->flags && ace->Mask == right->mask;
 }
 
 // Is this right one of these boxes'? With `every`, is it any box's at all: a
