@@ -1,0 +1,52 @@
+# Tries the lock on what Bro runs for a runnable on a real Windows machine
+# (lock.c beside this file says what the lock is).
+#
+# THIS FILE BELONGS IN A PUBLIC REPO, where standard GitHub machines are free,
+# as .github/workflows/try-lock.yml. It and the files it needs come from
+#   node windows/lock/try.mjs --pack <folder>
+# in apps/desktop. Put that folder's content on a branch, and start it by hand
+# on that branch (GitHub shows the button once the file is on the main branch
+# too). Nothing starts it by itself.
+#
+# Cost: none in a public repo. It uses no secret and writes to no repo. What it
+# prints and keeps is public: yes, no, numbers and Windows' own error codes.
+
+name: Try the Windows lock
+
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        # The older one is the nearest GitHub has to Windows 10.
+        description: Which Windows
+        type: choice
+        options: [windows-latest, windows-2022]
+        default: windows-latest
+
+permissions: {}
+
+jobs:
+  try:
+    runs-on: ${{ inputs.machine }}
+    timeout-minutes: 30
+    permissions:
+      contents: read # fetch this branch
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The Node the app gives people on Windows (localSiteTools.cjs).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+
+      - name: Build the lock and try it
+        run: node windows/lock/try.mjs --out lock-report
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: lock-report
+          path: lock-report/report.json
+          retention-days: 14
