@@ -6,8 +6,7 @@
 // to know nothing of it:
 //
 //   - A child program's pipes get a name a box may not use, and Node tries for
-//     ever (nodejs/node#66374; libuv 1.53 names them right, no Node has it
-//     yet). Here they get the name kept for boxes.
+//     ever (nodejs/node#66374). Here they get none (pipes.c).
 //   - "ignore" opens Windows' nowhere (NUL), which is shut. An empty file that
 //     is gone with its last user takes its place.
 //   - Finding a file's real place asks about every folder above it
@@ -38,6 +37,14 @@ const GONE_AT_THE_END = 0x40;
 if (process.env.RUNNABLE_TEMP) for (const name of WINDOWS ? ["TEMP", "TMP"] : ["TMPDIR"]) process.env[name] = process.env.RUNNABLE_TEMP;
 if (WINDOWS && process.env.RUNNABLE_HOME) for (const name of ["APPDATA", "LOCALAPPDATA"]) process.env[name] = process.env.RUNNABLE_HOME;
 
+/** The two ends of a line to a child, as numbers of open files (pipes.c). */
+const pair = (() => {
+  if (!WINDOWS) return null;
+  const made = { exports: {} };
+  process.dlopen(made, process.env.RUNNABLE_PIPES);
+  return made.exports;
+})();
+
 const secret = () => crypto.randomBytes(12).toString("hex");
 
 /** An empty file with no name to find it by, once nobody has it open. */
@@ -51,12 +58,8 @@ function emptyFile() {
 
 // ----------------------------------------------------------- a child's streams
 
-/** The child's end of a line, open at once. */
+/** The child's end of a line where lines have names, open at once. */
 function farEnd(name) {
-  if (WINDOWS) {
-    const fd = fs.openSync(name, "r+");
-    return { fd, close: () => fs.closeSync(fd) };
-  }
   const socket = net.connect(name);
   socket.on("error", () => undefined);
   return { fd: socket._handle.fd, close: () => socket.destroy() };
@@ -64,18 +67,25 @@ function farEnd(name) {
 
 /**
  * The app's end of a line to a child: what Node calls child.stdin, child.stdout
- * and so on. Node answers a connection a moment after it is made, and whoever
- * started the child wants its streams now, so this one stands in: what is
- * written waits, and what is read comes when it comes.
+ * and so on. On another system, where it is a socket with a name, Node answers
+ * the connection a moment after it is made, and whoever started the child wants
+ * its streams now. So this one stands in: what is written waits, and what is
+ * read comes when it comes.
  */
 class Line extends Duplex {
   constructor(at) {
     super({ readable: at > 0, writable: true, allowHalfOpen: false });
-    const name = WINDOWS ? `\\\\.\\pipe\\LOCAL\\r-${secret()}` : path.join(os.tmpdir(), `r-${secret().slice(0, 8)}`);
     this.at = at;
     this.real = null;
     this.waiting = [];
     this.kept = true;
+    if (pair) {
+      const [near, far] = pair();
+      this.far = { fd: far, close: () => fs.closeSync(far) };
+      this.meet(new net.Socket({ fd: near, readable: true, writable: true, pauseOnCreate: true }));
+      return;
+    }
+    const name = path.join(os.tmpdir(), `r-${secret().slice(0, 8)}`);
     this.server = net.createServer({ pauseOnConnect: true }, (real) => this.meet(real));
     this.server.on("error", (error) => this.destroy(error));
     this.server.listen(name);
@@ -83,7 +93,7 @@ class Line extends Duplex {
   }
 
   meet(real) {
-    this.server.close();
+    this.server?.close();
     if (this.destroyed) {
       real.destroy();
       return;
@@ -123,7 +133,7 @@ class Line extends Duplex {
   _destroy(error, done) {
     this.waiting = [];
     if (this.real) this.real.destroy();
-    else this.server.close();
+    else this.server?.close();
     done(error);
   }
 

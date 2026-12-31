@@ -130,7 +130,7 @@ function lockedStart(launcher, profile, program, args) {
  * reads a backslash as the sign before a letter in places (`ls $TMPDIR/*`,
  * `printf "$TMPDIR"`), so those two have the strokes it writes itself.
  */
-function lockedEnv({ temp, node, shell, start, system = "C:\\Windows" }, paths = path) {
+function lockedEnv({ temp, node, shell, start, pipes, system = "C:\\Windows" }, paths = path) {
   const home = paths.join(temp, "home");
   const drive = home.slice(0, 2);
   const programs = paths.join(system, "System32");
@@ -155,6 +155,7 @@ function lockedEnv({ temp, node, shell, start, system = "C:\\Windows" }, paths =
     // puts these back.
     RUNNABLE_TEMP: temp,
     RUNNABLE_HOME: home,
+    RUNNABLE_PIPES: pipes,
     PATH: [paths.dirname(node), ...(shell ? [paths.dirname(shell)] : []), programs, system].join(";"),
     PATHEXT: ".COM;.EXE;.BAT;.CMD",
     COMSPEC: paths.join(programs, "cmd.exe"),
@@ -173,7 +174,7 @@ function faultsOf(answer) {
 
 /**
  * @param {{
- *   source: string,      where the app keeps lock.exe and start.cjs (resources/lock)
+ *   source: string,      where the app keeps the lock's three files (resources/lock)
  *   bin: string,         the folder of the app's small programs, which every box reads;
  *                        asked for at the first use
  *   system?: string,     Windows' own folder
@@ -204,7 +205,7 @@ function createWindowsLock(deps) {
       renameFileSync(temp, file);
       return file;
     };
-    placed = { launcher: put("lock.exe"), start: put("start.cjs") };
+    placed = { launcher: put("lock.exe"), start: put("start.cjs"), pipes: put("pipes.node") };
     return placed;
   }
 
@@ -313,7 +314,7 @@ function createWindowsLock(deps) {
     faultOf,
     lockProfile: (options) => lockProfile(options, paths),
     lockedStart: (profile, program, args) => lockedStart(place().launcher, profile, program, args),
-    lockedEnv: ({ temp, node, shell }) => lockedEnv({ temp, node, shell, start: place().start, system }, paths),
+    lockedEnv: ({ temp, node, shell }) => lockedEnv({ temp, node, shell, start: place().start, pipes: place().pipes, system }, paths),
     /** Told of every launcher that was started, at once. */
     started(child) {
       if (child.pid === undefined) return;

@@ -39,7 +39,7 @@ const { commandForSh } = require("../../src/runnableShell.cjs");
 
 /** What a machine that tries it needs, from the app's folder. */
 export const TRY_FILES = Object.freeze([
-  "windows/lock/lock.c", "windows/lock/start.cjs", "windows/lock/build.mjs", "windows/lock/try.mjs", "windows/lock/reach.c",
+  "windows/lock/lock.c", "windows/lock/pipes.c", "windows/lock/start.cjs", "windows/lock/build.mjs", "windows/lock/try.mjs", "windows/lock/reach.c",
   "src/runnableLockWindows.cjs", "src/renameFile.cjs", "src/runnableShell.cjs", "src/runnableStore.cjs", "src/localSiteTools.cjs", "src/localSitePaths.cjs",
   "src/runnableBin/build.mjs", "src/runnableBin/copy.mjs", "src/runnableBin/files.mjs", "src/runnableBin/keep.mjs",
   "src/runnableKit/package.json", "src/runnableKit/package-lock.json",
@@ -86,7 +86,7 @@ const flag = (name) => {
 /** What the report says when the lock as it ships keeps everything from starting. */
 const INSTEAD = "ALL THE REST IS TRIED IN";
 /** Kinds of box, the most shut first (lock.c, `kind_of_box`). */
-const KINDS = [["small", "few", "registry", "also:box"], ["small", "few", "nobody", "registry", "also:box"], ["small", "few", "registry", "also:box", "also:S-1-15-2-2"], ["small", "few", "nobody", "registry"], ["small", "few", "registry"], ["small", "names", "registry"]];
+const KINDS = [["small", "few", "registry"], ["small", "names", "registry"]];
 /** A line of trouble, among others that a program says at its end. */
 const TELLS = /error|lock:|assert|\bsh(?:\.exe)?: /i;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

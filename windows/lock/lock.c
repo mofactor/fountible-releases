@@ -455,7 +455,7 @@ enum { SKIP_DISKS = 1, SKIP_DESKTOP = 2, SKIP_LIMITS = 4, SKIP_PROFILE = 8, SKIP
 // FEW: nor is any other name of the person's: Windows' settings of theirs are
 // shut too. PEOPLE: "signed in" is in the list as well. NOBODY: "everyone" isn't.
 enum { SMALL = 1, NAMES = 2, FEW = 4, PEOPLE = 8, NOBODY = 16, FIRST_MAY = 32 };
-static unsigned kind_of_box = SMALL | NAMES | (FIRST_MAY << 1);
+static unsigned kind_of_box = SMALL | NAMES | FEW | (FIRST_MAY << 1);
 
 // Windows makes these numbers from a service's name: S-1-15-3-1024 and the
 // SHA-256 of the name in capitals.
@@ -471,9 +471,12 @@ enum { MAY_COUNT = sizeof MAY / sizeof *MAY };
 // The box: the same name gives the same one, on this PC and for this person.
 static PSID box_of(const wchar_t *name) {
   PSID sid = NULL;
+  // Windows makes a mess of two that make a new one at the same moment.
+  HANDLE turn = my_turn(2, FAULT_BOX, "another start makes a box");
   HRESULT made = skipped & SKIP_PROFILE ? HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) : CreateAppContainerProfile(name, name, name, NULL, 0, &sid);
   if (made == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS)) made = DeriveAppContainerSidFromAppContainerName(name, &sid);
   if (FAILED(made) || !sid) fail(FAULT_BOX, "no box", (DWORD)made);
+  next_turn(turn);
   return sid;
 }
 

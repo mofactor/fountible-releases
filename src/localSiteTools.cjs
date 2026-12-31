@@ -795,7 +795,9 @@ function createSiteTools({
     try {
       return await shellIn(own, made);
     } catch (error) {
-      if (!made.spare) throw error;
+      // The spare one reads a path in this PC's own letters only: in the folder
+      // of a person named "Çağla" it finds nothing.
+      if (!made.spare || /[^\x20-\x7e]/.test(folder)) throw error;
       // The maker's own is asked for again at the app's next start.
       return shellIn(`${own}-plain`, made.spare).catch(() => { throw error; });
     }

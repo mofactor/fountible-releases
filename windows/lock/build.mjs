@@ -1,5 +1,6 @@
 // Makes the Windows lock (lock.c) and puts it, with what every Node in it
-// loads first (start.cjs), into one folder: `resources/lock` of the app.
+// loads first (start.cjs, and pipes.c for that), into one folder:
+// `resources/lock` of the app.
 //
 // On Windows it is Microsoft's compiler, which GitHub's machine has. On any
 // other machine a Zig named in LOCK_ZIG makes one to look at, never to ship.
@@ -18,11 +19,13 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** What the folder holds; the app looks for these names. */
-export const LOCK_FILES = Object.freeze(["lock.exe", "start.cjs"]);
+export const LOCK_FILES = Object.freeze(["lock.exe", "pipes.node", "start.cjs"]);
 
-const LOCK = Object.freeze({ name: "lock", libraries: ["advapi32", "gdi32", "user32", "userenv", "ws2_32"] });
+const LOCK = Object.freeze({ name: "lock", file: "lock.exe", libraries: ["advapi32", "gdi32", "user32", "userenv", "ws2_32"] });
+/** Loaded into Node, so no program of its own. */
+const PIPES = Object.freeze({ name: "pipes", file: "pipes.node", loaded: true, libraries: [] });
 /** The bench's own (reach.c). */
-const REACH = Object.freeze({ name: "reach", libraries: ["advapi32", "dnsapi", "iphlpapi", "ole32", "oleaut32", "shell32", "user32", "winspool", "ws2_32"] });
+const REACH = Object.freeze({ name: "reach", file: "reach.exe", libraries: ["advapi32", "dnsapi", "iphlpapi", "ole32", "oleaut32", "shell32", "user32", "winspool", "ws2_32"] });
 
 /** The start of the commands that set up Microsoft's compiler, or an error. */
 function vcvars() {
@@ -42,7 +45,7 @@ export const clWords = ({ exe, objects, bench, program = LOCK }) => [
   `/Fo${objects}\\`, `/Fe${exe}`, path.join(here, `${program.name}.c`),
   "/link",
   // No console, and so no window of one, whoever starts it.
-  "/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup",
+  ...(program.loaded ? ["/DLL", `/IMPLIB:${objects}\\${program.name}.lib`] : ["/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup"]),
   "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT", "/GUARD:CF", "/CETCOMPAT", "/INCREMENTAL:NO", "/Brepro",
   // Its own libraries come from Windows' folder only, not from next to it.
   "/DEPENDENTLOADFLAG:0x800",
@@ -58,7 +61,7 @@ export function buildLock({ out, bench = false }) {
   const zig = process.env.LOCK_ZIG;
   if (process.platform !== "win32" && !zig) return null;
   fs.mkdirSync(out, { recursive: true });
-  const said = [LOCK, ...(bench ? [REACH] : [])].map((program) => compile({ program, exe: path.join(out, `${program.name}.exe`), bench, zig })).join("");
+  const said = [LOCK, PIPES, ...(bench ? [REACH] : [])].map((program) => compile({ program, exe: path.join(out, program.file), bench, zig })).join("");
   fs.copyFileSync(path.join(here, "start.cjs"), path.join(out, "start.cjs"));
   return said;
 }
@@ -76,7 +79,7 @@ function compile({ program, exe, bench, zig }) {
     }
     return execFileSync(
       zig,
-      ["cc", "-target", "x86_64-windows-gnu", "-std=c11", "-Wall", "-Wextra", "-O2", "-municode", "-Wl,--subsystem,windows", ...(bench ? ["-DLOCK_BENCH"] : []),
+      ["cc", "-target", "x86_64-windows-gnu", "-std=c11", "-Wall", "-Wextra", "-O2", ...(program.loaded ? ["-shared"] : ["-municode", "-Wl,--subsystem,windows"]), ...(bench ? ["-DLOCK_BENCH"] : []),
         "-o", exe, path.join(here, `${program.name}.c`), ...program.libraries.map((name) => `-l${name}`)],
       { cwd: work, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );

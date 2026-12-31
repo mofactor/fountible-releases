@@ -341,7 +341,9 @@ static DWORD ping(void) {
   BYTE answer[sizeof(ICMP_ECHO_REPLY) + 64];
   HANDLE line = IcmpCreateFile();
   if (line == INVALID_HANDLE_VALUE) return GetLastError();
-  return IcmpSendEcho(line, htonl(INADDR_LOOPBACK), "x", 1, NULL, answer, sizeof answer, 2000) > 0 ? 0 : GetLastError();
+  if (IcmpSendEcho(line, htonl(INADDR_LOOPBACK), "x", 1, NULL, answer, sizeof answer, 2000) > 0) return 0;
+  // It may come back without an answer and without a reason.
+  return GetLastError() ? GetLastError() : ERROR_NOT_FOUND;
 }
 
 // The same to the addresses it is given: this PC's own, its router's, one far away.
@@ -354,7 +356,7 @@ static int pings(int count, wchar_t **addresses) {
     HANDLE line = IcmpCreateFile();
     if (swscanf(addresses[at], L"%u.%u.%u.%u", part, part + 1, part + 2, part + 3) != 4) return failed("an address");
     if (line == INVALID_HANDLE_VALUE) say_number(name, GetLastError());
-    else if (IcmpSendEcho(line, htonl(part[0] << 24 | part[1] << 16 | part[2] << 8 | part[3]), "x", 1, NULL, answer, sizeof answer, 3000) == 0) say_number(name, GetLastError());
+    else if (IcmpSendEcho(line, htonl(part[0] << 24 | part[1] << 16 | part[2] << 8 | part[3]), "x", 1, NULL, answer, sizeof answer, 3000) == 0) say_number(name, GetLastError() ? GetLastError() : ERROR_NOT_FOUND);
     // An answer may also say that nobody could be reached.
     else if (((ICMP_ECHO_REPLY *)answer)->Status) say_number(name, ((ICMP_ECHO_REPLY *)answer)->Status);
     else say(name, "yes");
