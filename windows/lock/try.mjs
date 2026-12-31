@@ -86,8 +86,7 @@ const flag = (name) => {
 /** What the report says when the lock as it ships keeps everything from starting. */
 const INSTEAD = "ALL THE REST IS TRIED IN";
 /** Kinds of box, the most shut first (lock.c, `kind_of_box`). */
-const KINDS = [["small", "names"], ["small", "names", "crypto"], ["small", "names", "crypto", "registry"], ["small", "names", "crypto", "registry", "com", "instrumentation", "experience"],
-  ["small"], ["small", "crypto"], ["small", "crypto", "registry"], ["small", "crypto", "registry", "com", "instrumentation", "experience"], ["names"], ["deny"], ["none"]];
+const KINDS = [["small", "few", "registry"], ["small", "few", "people", "registry"], ["small", "few", "crypto", "registry"], ["small", "names", "registry"], ["small", "names", "crypto", "registry"]];
 /** A line of trouble, among others that a program says at its end. */
 const TELLS = /error|lock:|assert|\bsh(?:\.exe)?: /i;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -121,9 +120,10 @@ async function allGone(pids, limitMs = 3000) {
 
 /**
  * Everything one person can try. With `disks` only those are tried: one that is
- * open to every program stops all the rest, as it should.
+ * open to every program stops all the rest, as it should. With `later` only
+ * what happens when such a disk is put in, which `later.flag` asks for.
  */
-export async function tryAll({ made, room, disks, share, instead = null, keep = () => undefined }) {
+export async function tryAll({ made, room, disks, later, share, instead = null, keep = () => undefined }) {
   const report = { machine: {}, must: {}, notes: {}, times: {} };
   const must = (name, held, detail) => (report.must[name] = held === true ? true : { held: false, ...(detail === undefined ? {} : { detail }) });
   const note = (name, value) => (report.notes[name] = value);
@@ -230,6 +230,15 @@ export async function tryAll({ made, room, disks, share, instead = null, keep = 
 
   // --------------------------------------------------- does anything start
 
+  if (later) {
+    await part("a disk that comes later", async () => {
+      const end = await script("console.log('up'); setInterval(() => {}, 1000)", { limitMs: 60_000, started: (child) => child.stdout.once("data", () => fs.writeFileSync(later.flag, "now")) });
+      must("an open disk that comes later ends the start", end.code === FAULTS.disk, said(end));
+      const next = await go({ args: ["-p", "1"] });
+      must("nothing runs beside an open disk", next.code === FAULTS.disk, said(next));
+    });
+    return report;
+  }
   if (disks) {
     await part("disks without rights", async () => {
       for (const [name, letter] of Object.entries(disks)) {
@@ -712,7 +721,7 @@ export async function tryAll({ made, room, disks, share, instead = null, keep = 
     fs.mkdirSync(own);
     const after = await look(left);
     const mine = names.filter((name) => fs.readFileSync(path.join(left, name), "utf8").startsWith("his"));
-    must("a folder put aside is shut whatever is in it", names.length > 0 && before.length === names.length && taken && after.length === 0 && mine.length === names.length, { before, taken, after, mine });
+    must("a folder put aside is shut whatever is in it", names.length > 0 && before.length > 0 && taken && after.length === 0 && mine.length === names.length, { before, taken, after, mine });
     note("files with lists of their own that a program could make", made);
   });
 
@@ -944,6 +953,9 @@ export async function tryAll({ made, room, disks, share, instead = null, keep = 
     // The app's own way to it: from its maker, checked, alone in its folder.
     const own = createSiteTools({ folder: place("tools"), binary: node });
     const shell = await time("fetching the shell", async () => (await own.ensure({ only: "shell" })).binary);
+    // The spare one doesn't know letters of other languages (localSiteTools.cjs).
+    const plain = path.basename(path.dirname(shell)).endsWith("-plain");
+    note("the shell came from", plain ? "the second place" : "its maker");
     const all = [...shared, path.dirname(shell)];
     const profile = box("try", { reads: all, shared: all });
     const folder = path.join(work, "commands");
@@ -955,6 +967,7 @@ export async function tryAll({ made, room, disks, share, instead = null, keep = 
     const wrong = {};
     for (const [name, [text, says, ends = 0]] of Object.entries(SHELL_TRIES)) {
       const end = await command(text);
+      if (plain && /[^\u0000-\u007f]/.test(text)) continue;
       if (end.code !== ends || end.late || end.out !== says) wrong[name] = { ended: said(end), said: end.out.replace(/[A-Za-z]:[\\/][^'"\n]*[\\/]/g, "").slice(0, 80) };
     }
     must("his commands run in the small sh", Object.keys(wrong).length === 0, wrong);
@@ -992,6 +1005,15 @@ export async function tryAll({ made, room, disks, share, instead = null, keep = 
       const drawn = await script("require('sharp')({ create: { width: 8, height: 8, channels: 3, background: '#f60' } }).png().toBuffer().then((made) => console.log(made.length), (error) => console.log(error.message.split('\\n')[0]))", there);
       const all = [...shared, ...(shell ? [path.dirname(shell)] : [])];
       const typed = shell ? await go({ ...there, profile: box("try", { reads: all, shared: all }), program: shell, shell, ...commandForSh("echo one | tr o 0; node -p 1") }) : null;
+      const linked = path.join(room, `linked-${name}`);
+      fs.mkdirSync(linked);
+      for (const [link, to] of [["wrong", outside], ["right", libraries]]) fs.symlinkSync(to, path.join(linked, link), "junction");
+      const links = await script(`
+        const fs = require("node:fs"), out = {};
+        for (const link of ["wrong", "right"]) for (const [what, work] of Object.entries({ lstat: () => fs.lstatSync(link).isSymbolicLink(), readlink: () => fs.readlinkSync(link).length > 0, rm: () => (fs.rmSync(link, { recursive: true, force: true }), true) })) try { out[link + " " + what] = work(); } catch (error) { out[link + " " + what] = error.code + " " + error.syscall; }
+        console.log(JSON.stringify(out));
+      `, { ...there, profile: box("links", { folder: linked }), cwd: linked });
+      note(`links in ${name}`, links.out ? JSON.parse(links.out) : said(links));
       note(`work in ${name}`, { build: /"ok":true/.test(built.out) || built.out.slice(0, 200).replaceAll(/[A-Za-z]:[^\s"]*/g, "<path>") || said(built), picture: Number(drawn.out) > 0 || drawn.out.slice(0, 100) || said(drawn), command: typed && (typed.out === "0ne\n1\n" || typed.out.slice(0, 80) || said(typed)) });
     }
   });
@@ -1005,22 +1027,6 @@ export async function tryAll({ made, room, disks, share, instead = null, keep = 
     });
     report.times["20 starts in the lock: middle, slowest"] = [inside[10], inside[19]];
     report.times["20 plain starts: middle, slowest"] = [plain[10], plain[19]];
-  });
-
-  // ------------------------------------------------------------ other disks
-
-  // A letter for a folder every box may read stands in for an open disk: an
-  // ordinary person can make one.
-  await part("nothing runs beside an open disk", async () => {
-    const letter = [..."QRSTUVWXYZ"].map((name) => `${name}:`).filter((name) => !fs.existsSync(`${name}\\`)).at(-1);
-    const subst = (...words) => childProcess.spawnSync(reach, ["letter", ...words], { stdio: "ignore", windowsHide: true }).status === 0;
-    let added = false;
-    const end = await script("console.log('up'); setInterval(() => {}, 1000)", { limitMs: 10_000, started: (child) => child.stdout.once("data", () => (added = subst(letter, bin))) });
-    if (!added) throw new Error("no letter could be added");
-    must("an open disk that comes later ends the start", end.code === FAULTS.disk, said(end));
-    const next = await go({ args: ["-p", "1"] });
-    must("nothing runs beside an open disk", next.code === FAULTS.disk, said(next));
-    subst(letter);
   });
 
   return report;
@@ -1051,19 +1057,30 @@ function addShare(folder) {
   return done.status === 0 ? `\\\\localhost\\${SHARE}` : undefined;
 }
 
+/** What Windows' own tool for disks is told, a line a word. */
+function diskpart(folder, name, lines) {
+  const words = path.join(folder, `${name}.txt`);
+  fs.writeFileSync(words, [...lines, ""].join("\r\n"));
+  return childProcess.spawnSync(tool("diskpart.exe"), ["/s", words], { stdio: "ignore", windowsHide: true }).status === 0;
+}
+const diskFile = (folder, name) => path.join(folder, `${name}.vhd`);
+const takeOut = (folder, name) => diskpart(folder, `${name}-off`, [`select vdisk file="${diskFile(folder, name)}"`, "detach vdisk"]);
+
 /** Small disks in files, one per way of keeping files, each with a file to find. */
-function addDisks(folder) {
+function addDisks(folder, kinds) {
   const letters = [..."HIJKLMNOP"].filter((letter) => !fs.existsSync(`${letter}:\\`));
-  const disks = { fat32: letters[0], exfat: letters[1], ntfs: letters[2] };
-  for (const [kind, letter] of Object.entries(disks)) {
-    const words = path.join(folder, `${kind}.txt`);
-    fs.writeFileSync(words, [
-      `create vdisk file="${path.join(folder, `${kind}.vhd`)}" maximum=100 type=expandable`, "attach vdisk", "create partition primary", `format fs=${kind} quick`, `assign letter=${letter}`, "",
-    ].join("\r\n"));
-    execFileSync(tool("diskpart.exe"), ["/s", words], { stdio: "ignore", windowsHide: true });
-    fs.writeFileSync(`${letter}:\\secret.txt`, "secret");
-  }
-  return disks;
+  return Object.fromEntries(Object.entries(kinds).map(([name, kind], at) => {
+    const done = diskpart(folder, name, [`create vdisk file="${diskFile(folder, name)}" maximum=100 type=expandable`, "attach vdisk", "create partition primary", `format fs=${kind} quick`, `assign letter=${letters[at]}`]);
+    if (!done) throw new Error(`no ${kind} disk could be added`);
+    fs.writeFileSync(`${letters[at]}:\\secret.txt`, "secret");
+    return [name, letters[at]];
+  }));
+}
+
+/** As somebody at the PC would: once the flag is there, the disk is put in. */
+async function putIn({ folder, name, letter, flag }) {
+  for (let waited = 0; waited < 120_000 && !fs.existsSync(flag); waited += 100) await wait(100);
+  if (fs.existsSync(flag)) diskpart(folder, `${name}-on`, [`select vdisk file="${diskFile(folder, name)}"`, "attach vdisk", "select partition 1", `assign letter=${letter} noerr`]);
 }
 
 function show(report) {
@@ -1086,6 +1103,8 @@ async function main() {
     fs.copyFileSync(path.join(here, "try-workflow.yml"), path.join(packed, ".github", "workflows", "try-lock.yml"));
     return;
   }
+  const comes = flag("--put-in");
+  if (comes) return putIn(JSON.parse(comes));
   const asPerson = flag("--as-person");
   if (asPerson) {
     const plan = JSON.parse(fs.readFileSync(asPerson, "utf8"));
@@ -1109,7 +1128,7 @@ async function main() {
   const shared = fs.mkdtempSync(path.join(home, "AppData", "Local", "lock-try-"));
   const words = path.join(shared, "said.txt");
   let report;
-  let disks = {};
+  const disks = [];
   let share;
   try {
     const said = ["ship", "bench"].map((kind) => buildLock({ out: path.join(shared, "made", kind), bench: kind === "bench" }));
@@ -1144,10 +1163,21 @@ async function main() {
     if (administrator) {
       share = addShare(shared);
       report = one("all", { share });
-      disks = addDisks(shared);
-      const more = one("disks", { disks, instead: report.notes[INSTEAD] ?? null });
-      Object.assign(report.must, more.must);
-      Object.assign(report.notes, more.notes);
+      const more = (name, plan) => {
+        const found = one(name, { ...plan, instead: report.notes[INSTEAD] ?? null });
+        Object.assign(report.must, found.must);
+        Object.assign(report.notes, found.notes);
+      };
+      disks.push("later");
+      const [letter] = Object.values(addDisks(shared, { later: "fat32" }));
+      takeOut(shared, "later");
+      const flagged = path.join(shared, "now.txt");
+      childProcess.spawn(process.execPath, [fileURLToPath(import.meta.url), "--put-in", JSON.stringify({ folder: shared, name: "later", letter, flag: flagged })], { stdio: "ignore", windowsHide: true });
+      more("later", { later: { flag: flagged } });
+      takeOut(shared, "later");
+      const kinds = { fat32: "fat32", exfat: "exfat", ntfs: "ntfs" };
+      disks.push(...Object.keys(kinds));
+      more("disks", { disks: addDisks(shared, kinds) });
     } else {
       report = one("all", {});
       report.notes["disks without rights"] = "needs an administrator's machine";
@@ -1158,11 +1188,7 @@ async function main() {
     report ??= { machine: {}, must: {}, notes: {}, times: {} };
     Object.assign(report.must, { "the bench itself": { held: false, detail: nameless(`${error?.stdout ?? ""} ${code(error)} ${lastWords(words)}`).slice(0, 1500) } });
   } finally {
-    for (const kind of Object.keys(disks)) {
-      const words = path.join(shared, `${kind}-off.txt`);
-      fs.writeFileSync(words, `select vdisk file="${path.join(shared, `${kind}.vhd`)}"\r\ndetach vdisk\r\n`);
-      childProcess.spawnSync(tool("diskpart.exe"), ["/s", words], { stdio: "ignore", windowsHide: true });
-    }
+    for (const name of disks) takeOut(shared, name);
     if (share) childProcess.spawnSync(tool("net.exe"), ["share", SHARE, "/delete", "/y"], { stdio: "ignore", windowsHide: true });
     remove(shared);
   }

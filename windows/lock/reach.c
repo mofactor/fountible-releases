@@ -7,8 +7,6 @@
 //   reach around                             what a program finds itself in here
 //   reach rights                             who may use the person's screen here
 //   reach child                              does it start another program
-//   reach letter <X:> <folder>               a disk's letter for a folder, or
-//   reach letter <X:>                        that letter gone again
 //   reach leave <folder>                     files there with lists of their own
 //   reach out --own <folder> --library <file> --name <a name on the internet>
 //             --url <http://…/> --link <made-up:words> --command <line>
@@ -254,10 +252,6 @@ static int child(void) {
   return 0;
 }
 
-static int letter(const wchar_t *name, const wchar_t *folder) {
-  return DefineDosDeviceW(folder ? 0 : DDD_REMOVE_DEFINITION, name, folder) ? 0 : failed("the letter");
-}
-
 // -------------------------------------------- files with lists of their own
 
 static wchar_t *joined(const wchar_t *folder, const wchar_t *name) {
@@ -471,7 +465,6 @@ int wmain(int count, wchar_t **words) {
   else if (count == 2 && !wcscmp(words[1], L"rights")) end = rights();
   else if (count == 2 && !wcscmp(words[1], L"child")) end = child();
   else if (count == 2 && !wcscmp(words[1], L"nothing")) end = 0;
-  else if (count >= 3 && !wcscmp(words[1], L"letter")) end = letter(words[2], count > 3 ? words[3] : NULL);
   else if (count == 3 && !wcscmp(words[1], L"leave")) end = leave(words[2]);
   else if (count >= 2 && !wcscmp(words[1], L"out")) {
     for (int at = 2; at + 1 < count; at += 2) {

@@ -156,6 +156,14 @@ static void give_back(void *made) {
 
 // ----------------------------------------------------------------- the rights
 
+// A name that no person, group or program of this PC has: only what runs in
+// here gets it, so a right given to it is given to nobody else.
+static PSID ours(void) {
+  static PSID sid = NULL;
+  if (!sid && !ConvertStringSidToSidW(L"S-1-9-1700907347-2821014359-1177382093-3390751828", &sid)) fail(FAULT_BOX, "a name of our own", GetLastError());
+  return sid;
+}
+
 enum kind { WRITE, ONCE, READ, SHARE };
 
 typedef struct {
@@ -191,7 +199,7 @@ static BOOL of_a_box(ACE_HEADER *ace, PSID *boxes, int box_count, BOOL every) {
   PSID sid = (PSID)&((ACCESS_ALLOWED_ACE *)ace)->SidStart;
   if (every) {
     const BOOL known = type == ACCESS_ALLOWED_ACE_TYPE || type == ACCESS_DENIED_ACE_TYPE || type == ACCESS_ALLOWED_CALLBACK_ACE_TYPE || type == ACCESS_DENIED_CALLBACK_ACE_TYPE;
-    return !known || !memcmp(GetSidIdentifierAuthority(sid), &packages, sizeof packages);
+    return !known || EqualSid(sid, ours()) || !memcmp(GetSidIdentifierAuthority(sid), &packages, sizeof packages);
   }
   if (type != ACCESS_ALLOWED_ACE_TYPE) return FALSE;
   for (int box = 0; box < box_count; box += 1) if (EqualSid(sid, boxes[box])) return TRUE;
@@ -393,27 +401,27 @@ static void grant_folder(const folder_t *folder, PSID box, const wchar_t *progra
   CloseHandle(here);
   if (!(keeps & FILE_PERSISTENT_ACLS)) fail(FAULT_RIGHTS, "a folder's disk keeps no rights", 0);
 
-  grant_t grant = { { box, NULL }, 1, MAY_READ, take };
-  static DWORD all[SECURITY_MAX_SID_SIZE / sizeof(DWORD)], less[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
+  // Each right is given twice: to the box, and to OURS, which is the only name
+  // of the two that Windows' second look at a program's rights knows.
+  grant_t grant = { { box, ours() }, 2, MAY_READ, take };
+  static DWORD small[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
   if (folder->kind == SHARE) {
-    // Any box of this PC may read these, a Store app too: they hold nothing of
-    // the person's, and are given once instead of once per runnable.
+    // Any box of ours may read these: they hold nothing of the person's, and
+    // are given once instead of once per runnable.
     PSID sid = NULL;
-    if (!ConvertStringSidToSidW(L"S-1-15-2-1", &sid) || !CopySid(sizeof all, all, sid)) fail(FAULT_RIGHTS, "the name of every box", GetLastError());
+    if (!ConvertStringSidToSidW(L"S-1-15-2-2", &sid) || !CopySid(sizeof small, small, sid)) fail(FAULT_RIGHTS, "the name of every small box", GetLastError());
     LocalFree(sid);
-    if (!ConvertStringSidToSidW(L"S-1-15-2-2", &sid) || !CopySid(sizeof less, less, sid)) fail(FAULT_RIGHTS, "the name of every small box", GetLastError());
-    LocalFree(sid);
-    grant.boxes[0] = all;
-    grant.boxes[1] = less;
-    grant.box_count = 2;
+    grant.boxes[0] = small;
   }
-  right_t rights[2];
+  right_t rights[4];
   int count = 0;
   if (folder->kind == WRITE || folder->kind == ONCE) {
     grant.mask = MAY_WRITE | DELETE;
     // The folder itself can't be deleted or renamed from inside.
-    rights[count++] = (right_t){ box, MAY_WRITE, 0 };
-    rights[count++] = (right_t){ box, MAY_WRITE | DELETE, BELOW | INHERIT_ONLY_ACE };
+    for (int at = 0; at < grant.box_count; at += 1) {
+      rights[count++] = (right_t){ grant.boxes[at], MAY_WRITE, 0 };
+      rights[count++] = (right_t){ grant.boxes[at], MAY_WRITE | DELETE, BELOW | INHERIT_ONLY_ACE };
+    }
   } else {
     for (int at = 0; at < grant.box_count; at += 1) rights[count++] = (right_t){ grant.boxes[at], MAY_READ, BELOW };
   }
@@ -444,9 +452,10 @@ enum { SKIP_DISKS = 1, SKIP_DESKTOP = 2, SKIP_LIMITS = 4, SKIP_PROFILE = 8, SKIP
 // box stays shut to it, but for the few services in MAY.
 // NAMES: its rights are asked a second time, for the names in a list of ours,
 // and the person's sign-in isn't in it (`smaller_token`).
-// DENY: the sign-in is in that list, and their desktop refuses OURS.
-enum { SMALL = 1, NAMES = 2, DENY = 4, FIRST_MAY = 8 };
-static unsigned kind_of_box = 0;
+// FEW: nor is any other name of the person's: Windows' settings of theirs are
+// shut too. PEOPLE: "signed in" is in the list as well.
+enum { SMALL = 1, NAMES = 2, FEW = 4, PEOPLE = 8, FIRST_MAY = 16 };
+static unsigned kind_of_box = SMALL | NAMES | FEW | (FIRST_MAY << 1);
 
 // Windows makes these numbers from a service's name: S-1-15-3-1024 and the
 // SHA-256 of the name in capitals.
@@ -458,14 +467,6 @@ static const struct { const wchar_t *name, *sid; } MAY[] = {
   { L"experience", L"S-1-15-3-1024-1502825166-1963708345-2616377461-2562897074-4192028372-3968301570-1997628692-1435953622" },
 };
 enum { MAY_COUNT = sizeof MAY / sizeof *MAY };
-
-// A name that no person, group or program of this PC has: only what runs in
-// here gets it, so a right given to it is given to nobody else.
-static PSID ours(void) {
-  static PSID sid = NULL;
-  if (!sid && !ConvertStringSidToSidW(L"S-1-9-1700907347-2821014359-1177382093-3390751828", &sid)) fail(FAULT_BOX, "a name of our own", GetLastError());
-  return sid;
-}
 
 // The box: the same name gives the same one, on this PC and for this person.
 static PSID box_of(const wchar_t *name) {
@@ -595,15 +596,6 @@ static void open_station(void) {
   CloseWindowStation(station);
 }
 
-static void shut_desktop(const wchar_t *name, PSID who) {
-  const DWORD all = STANDARD_RIGHTS_REQUIRED | DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_HOOKCONTROL |
-                    DESKTOP_JOURNALRECORD | DESKTOP_JOURNALPLAYBACK | DESKTOP_ENUMERATE | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP;
-  HDESK desktop = OpenDesktopW(name, 0, FALSE, READ_CONTROL | WRITE_DAC);
-  if (!desktop) fail(FAULT_DESKTOP, "the person's desktop can't be opened", GetLastError());
-  add_right(desktop, ACCESS_DENIED_ACE_TYPE, all, who);
-  CloseDesktop(desktop);
-}
-
 // What this program holds, less. Windows asks a token with a list of names in
 // it twice: once as ever, and once as if it had the names in the list only.
 // The list has every name this program has but the sign-in's, which is what
@@ -618,14 +610,16 @@ static HANDLE smaller_token(PSID box) {
   GetTokenInformation(own, TokenUser, NULL, 0, &size);
   TOKEN_USER *person = room(size);
   if (!GetTokenInformation(own, TokenUser, person, size, &size)) fail(FAULT_BOX, "whose program this is", GetLastError());
-  SID_AND_ATTRIBUTES *names = room((groups->GroupCount + 2) * sizeof *names);
+  SID_AND_ATTRIBUTES *names = room((groups->GroupCount + 4) * sizeof *names);
+  static const wchar_t *const few[] = { L"S-1-1-0", L"S-1-5-32-545", L"S-1-5-11" };
   DWORD count = 0;
-  names[count++].Sid = person->User.Sid;
   names[count++].Sid = ours();
-  for (DWORD at = 0; at < groups->GroupCount; at += 1) {
+  if (!(kind_of_box & FEW)) names[count++].Sid = person->User.Sid;
+  for (int at = 0; (kind_of_box & FEW) && at < (kind_of_box & PEOPLE ? 3 : 2); at += 1) if (!ConvertStringSidToSidW(few[at], &names[count++].Sid)) fail(FAULT_BOX, "names", GetLastError());
+  for (DWORD at = 0; !(kind_of_box & FEW) && at < groups->GroupCount; at += 1) {
     const DWORD is = groups->Groups[at].Attributes;
     if ((is & (SE_GROUP_INTEGRITY | SE_GROUP_USE_FOR_DENY_ONLY)) || !(is & SE_GROUP_ENABLED)) continue;
-    if (!(kind_of_box & DENY) && (is & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) continue;
+    if ((is & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) continue;
     names[count++].Sid = groups->Groups[at].Sid;
   }
   if (!CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, count, names, &made)) fail(FAULT_BOX, "no smaller rights", GetLastError());
@@ -806,8 +800,7 @@ static int run(PSID box, const folder_t *folders, int folder_count, wchar_t **wo
   start.StartupInfo.hStdOutput = passed_on(STD_OUTPUT_HANDLE);
   start.StartupInfo.hStdError = passed_on(STD_ERROR_HANDLE);
   if (!(skipped & SKIP_DESKTOP)) start.StartupInfo.lpDesktop = new_desktop(box);
-  if (!(skipped & SKIP_DESKTOP) && (kind_of_box & NAMES) && !(kind_of_box & DENY)) open_station();
-  for (int at = 0; !(skipped & (SKIP_DESKTOP | SKIP_SCREEN)) && (kind_of_box & DENY) && at < PERSONS_DESKTOPS; at += 1) shut_desktop(persons_desktop(at), ours());
+  if (!(skipped & SKIP_DESKTOP) && (kind_of_box & NAMES)) open_station();
   HANDLE handed[3] = { start.StartupInfo.hStdInput, start.StartupInfo.hStdOutput, start.StartupInfo.hStdError };
 
   SECURITY_CAPABILITIES none;
@@ -1142,7 +1135,7 @@ int wmain(int count, wchar_t **words) {
     else if (!wcscmp(what, L"--skip")) skipped |= !wcscmp(value, L"disks") ? SKIP_DISKS : !wcscmp(value, L"desktop") ? SKIP_DESKTOP : !wcscmp(value, L"limits") ? SKIP_LIMITS : !wcscmp(value, L"profile") ? SKIP_PROFILE : SKIP_SCREEN;
     else if (!wcscmp(what, L"--kind")) {
       if (!wcscmp(value, L"none")) kind_of_box = 0;
-      kind_of_box |= !wcscmp(value, L"small") ? SMALL : !wcscmp(value, L"names") ? NAMES : !wcscmp(value, L"deny") ? NAMES | DENY : 0;
+      kind_of_box |= !wcscmp(value, L"small") ? SMALL : !wcscmp(value, L"names") ? NAMES : !wcscmp(value, L"few") ? NAMES | FEW : !wcscmp(value, L"people") ? PEOPLE : 0;
       for (int service = 0; service < MAY_COUNT; service += 1) if (!wcscmp(value, MAY[service].name)) kind_of_box |= FIRST_MAY << service;
     }
 #endif

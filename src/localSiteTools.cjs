@@ -70,11 +70,20 @@ function windowsNode(arch) {
 const SHELL_VERSION = "FRP-6354-g5f09fb446";
 const SHELL_HASH = "36b266923fc5765b42f5f981319f39568498fba60b53ccf26e8fc1e575e2a9a9";
 const MAX_SHELL_BYTES = 8 * 1024 * 1024;
+// The maker's site is a small one, and turns some networks away (it answered
+// GitHub's machines "403" three times out of four). Chocolatey has the maker's
+// plain build of the same version, in a zip: all the same tools, only names of
+// files in letters this PC's language doesn't have go wrong in it.
+const SPARE_SHELL = Object.freeze({
+  url: "https://packages.chocolatey.org/busybox.6354.0.0.nupkg",
+  entry: "tools/busybox64.exe",
+  sha256: "95343c871869cc0ab57ecec26b2f9af0370eb9c954f7e5ddd017163e4e0d09a0",
+});
 
 /** One file for both kinds of PC: Windows 11 on ARM runs x64 programs. */
 function windowsShell(arch) {
   if (!Object.hasOwn(NODE_HASHES, arch)) throw new ToolsError("tools", "architecture");
-  return { url: `https://frippery.org/files/busybox/busybox-w64u-${SHELL_VERSION}.exe`, sha256: SHELL_HASH };
+  return { url: `https://frippery.org/files/busybox/busybox-w64u-${SHELL_VERSION}.exe`, sha256: SHELL_HASH, spare: SPARE_SHELL };
 }
 
 /** In the app's data folder. */
@@ -88,7 +97,7 @@ const TMP_DIR = "tmp";
 const NPM_PREFIX = "npm-";
 const NODE_COPY = /^node-\d+\.\d+\.\d+-(?:x64|arm64)$/;
 const SHELL_PREFIX = "shell-";
-const SHELL_COPY = /^shell-FRP-\d+-g[a-f0-9]+$/;
+const SHELL_COPY = /^shell-FRP-\d+-g[a-f0-9]+(?:-plain)?$/;
 /** An npm copy of the app's own, finished or cut short: what a tidy may remove. */
 const NPM_COPY = /^npm-\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?(?:\.partial-[a-f0-9]{12})?$/;
 /** Written into an unpacked npm last, before it is renamed into place. */
@@ -516,14 +525,42 @@ async function verified(file, digest, maxBytes) {
   }
 }
 
+/** One file out of a zip, by its whole name. What it holds is checked after. */
+function fromZip(zip, name, maxBytes) {
+  const wrong = () => new ToolsError("tools", "zip");
+  // The list of files is at the end, and the end's own record last.
+  const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+  if (end === -1 || end + 22 > zip.length) throw wrong();
+  try {
+    for (let at = zip.readUInt32LE(end + 16), left = zip.readUInt16LE(end + 10); left > 0; left -= 1) {
+      if (zip.readUInt32LE(at) !== 0x02014b50) throw wrong();
+      const [way, packed, whole] = [zip.readUInt16LE(at + 10), zip.readUInt32LE(at + 20), zip.readUInt32LE(at + 24)];
+      const [named, extra, note] = [28, 30, 32].map((place) => zip.readUInt16LE(at + place));
+      if (zip.toString("utf8", at + 46, at + 46 + named) === name) {
+        const own = zip.readUInt32LE(at + 42);
+        const from = own + 30 + zip.readUInt16LE(own + 26) + zip.readUInt16LE(own + 28);
+        const bytes = zip.subarray(from, from + packed);
+        if (whole > maxBytes || bytes.length !== packed || (way !== 0 && way !== 8)) throw wrong();
+        return way === 0 ? bytes : zlib.inflateRawSync(bytes, { maxOutputLength: maxBytes });
+      }
+      at += 46 + named + extra + note;
+    }
+  } catch {
+    // A zip that ends in the middle, or isn't one.
+  }
+  throw wrong();
+}
+
 /** One program for Windows at `file`: fetched when it isn't there as its maker
- *  made it. `name`: what it is, for the fault. Whether it was fetched. */
-async function ensureProgram(file, { url, sha256 }, { name, maxBytes, tmp }) {
+ *  made it. `entry`: its name in the zip that `url` is. `name`: what it is, for
+ *  the fault. Whether it was fetched. */
+async function ensureProgram(file, { url, sha256, entry }, { name, maxBytes, tmp }) {
   if (await verified(file, sha256, maxBytes)) return false;
   // Startup clears tmp after a crash, including an interrupted download.
   const temp = path.join(tmp, `${name}-${crypto.randomBytes(6).toString("hex")}.partial`);
   try {
     await fetchBytes(url, { file: temp, maxBytes, timeoutMs: 5 * 60_000 });
+    if (entry) await fsp.writeFile(temp, fromZip(await fsp.readFile(temp), entry, maxBytes));
     if (!(await verified(temp, sha256, maxBytes))) throw new ToolsError("tools", `${name}-integrity`);
     await fsp.rename(temp, file);
     return true;
@@ -580,7 +617,7 @@ async function writeWhenChanged(file, text, mode) {
  *   binary: string,                 the app's own binary on macOS
  *   platform?: string, arch?: string,
  *   runtime?: { url: string, sha256: string },
- *   shell?: { url: string, sha256: string },
+ *   shell?: { url: string, sha256: string, spare?: { url: string, entry?: string, sha256: string } },
  *   npm?: { version: string, url: string, integrity: string },
  *   fetch?: (url: string) => Promise<Buffer>,
  *   from?: NodeJS.ProcessEnv,       the app's own environment
@@ -753,14 +790,25 @@ function createSiteTools({
   /** Windows' shell for a full app's commands, alone in its folder: that folder is on their PATH. */
   async function prepareShell() {
     if (!windows) throw new ToolsError("tools", "platform");
+    const made = shell ?? windowsShell(arch);
     const own = path.join(folder, `${SHELL_PREFIX}${SHELL_VERSION}`);
+    try {
+      return await shellIn(own, made);
+    } catch (error) {
+      if (!made.spare) throw error;
+      // The maker's own is asked for again at the app's next start.
+      return shellIn(`${own}-plain`, made.spare).catch(() => { throw error; });
+    }
+  }
+
+  async function shellIn(own, source) {
     const file = path.join(own, "sh.exe");
     try {
       for (const place of [folder, tmp, own]) await ownFolder(place);
       for (const name of await fsp.readdir(own)) {
         if (name !== "sh.exe") await fsp.rm(path.join(own, name), { recursive: true, force: true });
       }
-      if (await ensureProgram(file, shell ?? windowsShell(arch), { name: "shell", maxBytes: MAX_SHELL_BYTES, tmp })) await tidy(SHELL_COPY, own);
+      if (await ensureProgram(file, source, { name: "shell", maxBytes: MAX_SHELL_BYTES, tmp })) await tidy(SHELL_COPY, own);
     } catch (error) {
       throw error instanceof ToolsError ? error : new ToolsError("tools", error?.code ?? "folder");
     }
