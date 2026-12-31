@@ -438,7 +438,34 @@ static void all_taken(void) {
 // -------------------------------------------------------------- the lock's parts
 
 static unsigned skipped = 0;
-enum { SKIP_DISKS = 1, SKIP_DESKTOP = 2, SKIP_LIMITS = 4, SKIP_PROFILE = 8, SKIP_SMALL = 16, SKIP_SCREEN = 32 };
+enum { SKIP_DISKS = 1, SKIP_DESKTOP = 2, SKIP_LIMITS = 4, SKIP_PROFILE = 8, SKIP_SCREEN = 32 };
+
+// SMALL: the box Windows calls "less privileged". What Windows opens to every
+// box stays shut to it, but for the few services in MAY.
+// NAMES: its rights are asked a second time, for the names in a list of ours,
+// and the person's sign-in isn't in it (`smaller_token`).
+// DENY: the sign-in is in that list, and their desktop refuses OURS.
+enum { SMALL = 1, NAMES = 2, DENY = 4, FIRST_MAY = 8 };
+static unsigned kind_of_box = 0;
+
+// Windows makes these numbers from a service's name: S-1-15-3-1024 and the
+// SHA-256 of the name in capitals.
+static const struct { const wchar_t *name, *sid; } MAY[] = {
+  { L"crypto", L"S-1-15-3-1024-3203351429-2120443784-2872670797-1918958302-2829055647-4275794519-765664414-2751773334" },
+  { L"registry", L"S-1-15-3-1024-1065365936-1281604716-3511738428-1654721687-432734479-3232135806-4053264122-3456934681" },
+  { L"com", L"S-1-15-3-1024-2405443489-874036122-4286035555-1823921565-1746547431-2453885448-3625952902-991631256" },
+  { L"instrumentation", L"S-1-15-3-1024-3153509613-960666767-3724611135-2725662640-12138253-543910227-1950414635-4190290187" },
+  { L"experience", L"S-1-15-3-1024-1502825166-1963708345-2616377461-2562897074-4192028372-3968301570-1997628692-1435953622" },
+};
+enum { MAY_COUNT = sizeof MAY / sizeof *MAY };
+
+// A name that no person, group or program of this PC has: only what runs in
+// here gets it, so a right given to it is given to nobody else.
+static PSID ours(void) {
+  static PSID sid = NULL;
+  if (!sid && !ConvertStringSidToSidW(L"S-1-9-1700907347-2821014359-1177382093-3390751828", &sid)) fail(FAULT_BOX, "a name of our own", GetLastError());
+  return sid;
+}
 
 // The box: the same name gives the same one, on this PC and for this person.
 static PSID box_of(const wchar_t *name) {
@@ -519,46 +546,110 @@ static const wchar_t *persons_desktop(int which) {
   return name;
 }
 
-// A desktop of its own doesn't keep a program there: Windows lets every box
-// open the person's, and any program may go to a desktop it can open. So the
-// person's gets a refusal for this box, in front of what lets every box in. It
-// is gone when the person signs out, and put there again by the next start.
-static void shut_desktop(const wchar_t *name, PSID box) {
-  const DWORD all = STANDARD_RIGHTS_REQUIRED | DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_HOOKCONTROL |
-                    DESKTOP_JOURNALRECORD | DESKTOP_JOURNALPLAYBACK | DESKTOP_ENUMERATE | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP;
-  // Whether that is enough is asked with the program's own token (`prove`), so
-  // a desktop that can't be opened or read here is no end yet.
-  HDESK desktop = OpenDesktopW(name, 0, FALSE, READ_CONTROL | WRITE_DAC);
-  if (!desktop) return;
+// Adds one right, or one refusal, to a desktop or a station, if it isn't there.
+// It is gone when the person signs out, and put there again by the next start.
+static void add_right(HANDLE object, BYTE type, DWORD mask, PSID who) {
   HANDLE turn = my_turn(1, FAULT_DESKTOP, "another start holds the desktop's rights");
   PACL old = NULL;
   PSECURITY_DESCRIPTOR held = NULL;
   BOOL there = FALSE;
-  if (GetSecurityInfo(desktop, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &held) == ERROR_SUCCESS && old) {
-    for (WORD at = 0; at < old->AceCount; at += 1) {
-      ACCESS_DENIED_ACE *ace;
-      if (GetAce(old, at, (void **)&ace) && ace->Header.AceType == ACCESS_DENIED_ACE_TYPE && EqualSid((PSID)&ace->SidStart, box) && (ace->Mask & all) == all) there = TRUE;
+  if (GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &old, NULL, &held) != ERROR_SUCCESS || !old) fail(FAULT_DESKTOP, "the desktop's rights can't be read", GetLastError());
+  for (WORD at = 0; at < old->AceCount; at += 1) {
+    ACCESS_ALLOWED_ACE *ace;
+    if (GetAce(old, at, (void **)&ace) && ace->Header.AceType == type && EqualSid((PSID)&ace->SidStart, who) && (ace->Mask & mask) == mask) there = TRUE;
+  }
+  if (!there) {
+    SECURITY_INFORMATION what = DACL_SECURITY_INFORMATION;
+    SECURITY_DESCRIPTOR fresh;
+    DWORD size = old->AclSize + (DWORD)sizeof(ACCESS_ALLOWED_ACE) + GetLengthSid(who);
+    PACL list = room(size);
+    // Refusals go first, as Windows wants it.
+    BOOL made = InitializeAcl(list, size, old->AclRevision) && (type != ACCESS_DENIED_ACE_TYPE || AddAccessDeniedAce(list, old->AclRevision, mask, who));
+    for (WORD at = 0; made && at < old->AceCount; at += 1) {
+      ACE_HEADER *ace;
+      made = GetAce(old, at, (void **)&ace) && AddAce(list, old->AclRevision, MAXDWORD, ace, ace->AceSize);
     }
-    if (!there) {
-      SECURITY_INFORMATION what = DACL_SECURITY_INFORMATION;
-      SECURITY_DESCRIPTOR fresh;
-      DWORD size = old->AclSize + (DWORD)sizeof(ACCESS_DENIED_ACE) + GetLengthSid(box);
-      PACL list = room(size);
-      BOOL made = InitializeAcl(list, size, old->AclRevision) && AddAccessDeniedAce(list, old->AclRevision, all, box);
-      for (WORD at = 0; made && at < old->AceCount; at += 1) {
-        ACE_HEADER *ace;
-        made = GetAce(old, at, (void **)&ace) && AddAce(list, old->AclRevision, MAXDWORD, ace, ace->AceSize);
-      }
-      if (!made || !InitializeSecurityDescriptor(&fresh, SECURITY_DESCRIPTOR_REVISION) || !SetSecurityDescriptorDacl(&fresh, TRUE, list, FALSE) ||
-          !SetUserObjectSecurity(desktop, &what, &fresh)) {
-        fail(FAULT_DESKTOP, "the person's desktop can't be shut", GetLastError());
-      }
-      give_back(list);
+    made = made && (type != ACCESS_ALLOWED_ACE_TYPE || AddAccessAllowedAce(list, old->AclRevision, mask, who));
+    if (!made || !InitializeSecurityDescriptor(&fresh, SECURITY_DESCRIPTOR_REVISION) || !SetSecurityDescriptorDacl(&fresh, TRUE, list, FALSE) ||
+        !SetUserObjectSecurity(object, &what, &fresh)) {
+      fail(FAULT_DESKTOP, "the desktop's rights can't be set", GetLastError());
     }
+    give_back(list);
   }
   LocalFree(held);
   next_turn(turn);
+}
+
+// A desktop of its own doesn't keep a program there: Windows lets every box
+// open the person's, and any program may go to a desktop it can open. The
+// person's are opened to their sign-in, whose name our programs don't have
+// (`smaller_token`). The station both are on has to let them in by OURS then:
+// to find their own desktop, and nothing more. No clipboard, no screen.
+static void open_station(void) {
+  wchar_t name[200];
+  DWORD size = 0;
+  if (!GetUserObjectInformationW(GetProcessWindowStation(), UOI_NAME, name, sizeof name, &size)) fail(FAULT_DESKTOP, "the station's name", GetLastError());
+  HWINSTA station = OpenWindowStationW(name, FALSE, READ_CONTROL | WRITE_DAC);
+  if (!station) fail(FAULT_DESKTOP, "the station can't be opened", GetLastError());
+  add_right(station, ACCESS_ALLOWED_ACE_TYPE, READ_CONTROL | WINSTA_READATTRIBUTES | WINSTA_ACCESSGLOBALATOMS, ours());
+  CloseWindowStation(station);
+}
+
+static void shut_desktop(const wchar_t *name, PSID who) {
+  const DWORD all = STANDARD_RIGHTS_REQUIRED | DESKTOP_READOBJECTS | DESKTOP_CREATEWINDOW | DESKTOP_CREATEMENU | DESKTOP_HOOKCONTROL |
+                    DESKTOP_JOURNALRECORD | DESKTOP_JOURNALPLAYBACK | DESKTOP_ENUMERATE | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP;
+  HDESK desktop = OpenDesktopW(name, 0, FALSE, READ_CONTROL | WRITE_DAC);
+  if (!desktop) fail(FAULT_DESKTOP, "the person's desktop can't be opened", GetLastError());
+  add_right(desktop, ACCESS_DENIED_ACE_TYPE, all, who);
   CloseDesktop(desktop);
+}
+
+// What this program holds, less. Windows asks a token with a list of names in
+// it twice: once as ever, and once as if it had the names in the list only.
+// The list has every name this program has but the sign-in's, which is what
+// opens the person's desktops, and OURS. No privilege is left either.
+static HANDLE smaller_token(PSID box) {
+  HANDLE own = NULL, made = NULL;
+  DWORD size = 0;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &own)) fail(FAULT_BOX, "this program's rights", GetLastError());
+  GetTokenInformation(own, TokenGroups, NULL, 0, &size);
+  TOKEN_GROUPS *groups = room(size);
+  if (!GetTokenInformation(own, TokenGroups, groups, size, &size)) fail(FAULT_BOX, "this program's groups", GetLastError());
+  GetTokenInformation(own, TokenUser, NULL, 0, &size);
+  TOKEN_USER *person = room(size);
+  if (!GetTokenInformation(own, TokenUser, person, size, &size)) fail(FAULT_BOX, "whose program this is", GetLastError());
+  SID_AND_ATTRIBUTES *names = room((groups->GroupCount + 2) * sizeof *names);
+  DWORD count = 0;
+  names[count++].Sid = person->User.Sid;
+  names[count++].Sid = ours();
+  for (DWORD at = 0; at < groups->GroupCount; at += 1) {
+    const DWORD is = groups->Groups[at].Attributes;
+    if ((is & (SE_GROUP_INTEGRITY | SE_GROUP_USE_FOR_DENY_ONLY)) || !(is & SE_GROUP_ENABLED)) continue;
+    if (!(kind_of_box & DENY) && (is & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) continue;
+    names[count++].Sid = groups->Groups[at].Sid;
+  }
+  if (!CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, count, names, &made)) fail(FAULT_BOX, "no smaller rights", GetLastError());
+  // What its programs make without a word about rights: theirs, by every name
+  // they are asked for, and the person's.
+  wchar_t rights[900], *person_text = NULL, *box_text = NULL, *our_text = NULL;
+  PSECURITY_DESCRIPTOR plain = NULL;
+  TOKEN_DEFAULT_DACL list = { NULL };
+  BOOL there, by_default;
+  if (!ConvertSidToStringSidW(person->User.Sid, &person_text) || !ConvertSidToStringSidW(box, &box_text) || !ConvertSidToStringSidW(ours(), &our_text)) fail(FAULT_BOX, "names", GetLastError());
+  swprintf(rights, 900, L"D:(A;;GA;;;%ls)(A;;GA;;;SY)(A;;GA;;;%ls)(A;;GA;;;%ls)", person_text, our_text, box_text);
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &plain, NULL) || !GetSecurityDescriptorDacl(plain, &there, &list.DefaultDacl, &by_default) ||
+      !SetTokenInformation(made, TokenDefaultDacl, &list, sizeof list)) {
+    fail(FAULT_BOX, "what its programs make can't be theirs", GetLastError());
+  }
+  LocalFree(plain);
+  LocalFree(person_text);
+  LocalFree(box_text);
+  LocalFree(our_text);
+  give_back(names);
+  give_back(groups);
+  give_back(person);
+  CloseHandle(own);
+  return made;
 }
 
 // Can the program, as it will run, list this folder? Asked of Windows with the
@@ -573,6 +664,22 @@ static BOOL opens(const wchar_t *folder, DWORD access) {
   DWORD error = GetLastError();
   if (error == ERROR_BAD_IMPERSONATION_LEVEL) fail(FAULT_SHUT, "the program's rights can't be tried", error);
   return FALSE;
+}
+
+// Does what Windows opens to every box open to this one? Asked about a thing
+// that is open to everybody and to every box, and is nowhere.
+static BOOL counts_as_any_box(HANDLE token) {
+  PSECURITY_DESCRIPTOR thing = NULL;
+  GENERIC_MAPPING none = { 1, 1, 1, 1 };
+  PRIVILEGE_SET used;
+  DWORD size = sizeof used, given = 0;
+  BOOL open = FALSE;
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"O:SYG:SYD:(A;;0x1;;;WD)(A;;0x1;;;S-1-15-2-1)", SDDL_REVISION_1, &thing, NULL) ||
+      !AccessCheck(thing, token, 1, &none, &used, &size, &given, &open)) {
+    fail(FAULT_SHUT, "the program's box can't be tried", GetLastError());
+  }
+  LocalFree(thing);
+  return open;
 }
 
 // Any right at all on a desktop counts.
@@ -601,7 +708,7 @@ static void prove_disks(DWORD letters, HANDLE token) {
 }
 
 // The lock, tried on the program that is about to run.
-static HANDLE prove(HANDLE program, HANDLE job, PSID box, const folder_t *folders, int folder_count) {
+static HANDLE prove(HANDLE program, HANDLE job, PSID box, const SID_AND_ATTRIBUTES *services, DWORD service_count, const folder_t *folders, int folder_count) {
   HANDLE own = NULL, token = NULL;
   BOOL in_job = FALSE;
   DWORD boxed = 0, size = 0;
@@ -612,9 +719,15 @@ static HANDLE prove(HANDLE program, HANDLE job, PSID box, const folder_t *folder
   if (!OpenProcessToken(program, TOKEN_QUERY | TOKEN_DUPLICATE, &own)) fail(FAULT_SHUT, "the program's rights can't be read", GetLastError());
   if (!GetTokenInformation(own, TokenIsAppContainer, &boxed, sizeof boxed, &size) || !boxed ||
       !GetTokenInformation(own, TokenAppContainerSid, held, sizeof held, &size) || !EqualSid(((TOKEN_APPCONTAINER_INFORMATION *)held)->TokenAppContainer, box) ||
-      !GetTokenInformation(own, TokenCapabilities, capabilities, sizeof capabilities, &size) || ((TOKEN_GROUPS *)capabilities)->GroupCount != 0) {
+      !GetTokenInformation(own, TokenCapabilities, capabilities, sizeof capabilities, &size) || ((TOKEN_GROUPS *)capabilities)->GroupCount != service_count) {
     fail(FAULT_SHUT, "the program isn't in its box", GetLastError());
   }
+  for (DWORD at = 0; at < service_count; at += 1) {
+    BOOL meant = FALSE;
+    for (DWORD service = 0; service < service_count; service += 1) meant = meant || EqualSid(((TOKEN_GROUPS *)capabilities)->Groups[at].Sid, services[service].Sid);
+    if (!meant) fail(FAULT_SHUT, "the program may use more than it should", 0);
+  }
+  if ((kind_of_box & NAMES) && !IsTokenRestricted(own)) fail(FAULT_SHUT, "the program holds the person's rights", 0);
   if (!DuplicateTokenEx(own, TOKEN_QUERY | TOKEN_IMPERSONATE, NULL, SecurityImpersonation, TokenImpersonation, &token)) fail(FAULT_SHUT, "the program's rights can't be copied", GetLastError());
   CloseHandle(own);
 
@@ -633,6 +746,7 @@ static HANDLE prove(HANDLE program, HANDLE job, PSID box, const folder_t *folder
     if (!opens(folders[at].path, FILE_LIST_DIRECTORY | FILE_ADD_FILE)) fail(FAULT_SHUT, "the program can't use its own folder", GetLastError());
   }
   if (opens(person, FILE_LIST_DIRECTORY)) fail(FAULT_SHUT, "the person's folder is open to the program", 0);
+  if ((kind_of_box & SMALL) && counts_as_any_box(token)) fail(FAULT_SHUT, "the program has every box's rights", 0);
   for (int at = 0; !(skipped & (SKIP_DESKTOP | SKIP_SCREEN)) && at < PERSONS_DESKTOPS; at += 1) {
     if (opens_desktop(desktops[at])) fail(FAULT_DESKTOP, "the person's desktop is open to the program", 0);
   }
@@ -692,12 +806,20 @@ static int run(PSID box, const folder_t *folders, int folder_count, wchar_t **wo
   start.StartupInfo.hStdOutput = passed_on(STD_OUTPUT_HANDLE);
   start.StartupInfo.hStdError = passed_on(STD_ERROR_HANDLE);
   if (!(skipped & SKIP_DESKTOP)) start.StartupInfo.lpDesktop = new_desktop(box);
-  for (int at = 0; !(skipped & (SKIP_DESKTOP | SKIP_SCREEN)) && at < PERSONS_DESKTOPS; at += 1) shut_desktop(persons_desktop(at), box);
+  if (!(skipped & SKIP_DESKTOP) && (kind_of_box & NAMES) && !(kind_of_box & DENY)) open_station();
+  for (int at = 0; !(skipped & (SKIP_DESKTOP | SKIP_SCREEN)) && (kind_of_box & DENY) && at < PERSONS_DESKTOPS; at += 1) shut_desktop(persons_desktop(at), ours());
   HANDLE handed[3] = { start.StartupInfo.hStdInput, start.StartupInfo.hStdOutput, start.StartupInfo.hStdError };
 
   SECURITY_CAPABILITIES none;
   ZeroMemory(&none, sizeof none);
   none.AppContainerSid = box;
+  SID_AND_ATTRIBUTES services[MAY_COUNT];
+  for (int at = 0; at < MAY_COUNT; at += 1) {
+    if (!(kind_of_box & (FIRST_MAY << at))) continue;
+    if (!ConvertStringSidToSidW(MAY[at].sid, &services[none.CapabilityCount].Sid)) fail(FAULT_BOX, "a service's name", GetLastError());
+    services[none.CapabilityCount++].Attributes = SE_GROUP_ENABLED;
+  }
+  none.Capabilities = none.CapabilityCount ? services : NULL;
   DWORD less = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
   SIZE_T bytes = 0;
   InitializeProcThreadAttributeList(NULL, 4, 0, &bytes);
@@ -707,17 +829,18 @@ static int run(PSID box, const folder_t *folders, int folder_count, wchar_t **wo
   set_attribute(start.lpAttributeList, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handed, sizeof handed);
   // In the job from its first moment.
   set_attribute(start.lpAttributeList, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job);
-  if (skipped & SKIP_SMALL) set_attribute(start.lpAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &less, sizeof less);
+  if (kind_of_box & SMALL) set_attribute(start.lpAttributeList, PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &less, sizeof less);
 
   // The app may be in a job of somebody else's, which a job with limits like
   // ours can't always be added to: then the program leaves that one first.
   const DWORD how = CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT;
-  if (!CreateProcessW(program, line, NULL, NULL, TRUE, how, NULL, NULL, &start.StartupInfo, &made)) {
+  HANDLE rights = kind_of_box & NAMES ? smaller_token(box) : NULL;
+  if (!CreateProcessAsUserW(rights, program, line, NULL, NULL, TRUE, how, NULL, NULL, &start.StartupInfo, &made)) {
     DWORD error = GetLastError();
-    if (!CreateProcessW(program, line, NULL, NULL, TRUE, how | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &start.StartupInfo, &made)) fail(FAULT_START, "Windows didn't start the program", error);
+    if (!CreateProcessAsUserW(rights, program, line, NULL, NULL, TRUE, how | CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &start.StartupInfo, &made)) fail(FAULT_START, "Windows didn't start the program", error);
   }
   DWORD letters = GetLogicalDrives();
-  HANDLE token = prove(made.hProcess, job, box, folders, folder_count);
+  HANDLE token = prove(made.hProcess, job, box, services, none.CapabilityCount, folders, folder_count);
   if (ResumeThread(made.hThread) == (DWORD)-1) fail(FAULT_START, "the program didn't go on", GetLastError());
   CloseHandle(made.hThread);
   // The app hears the end of the output when the program's own end closes it.
@@ -1016,7 +1139,12 @@ int wmain(int count, wchar_t **words) {
     else if (!wcscmp(what, L"--pid")) ask.pid = value;
     else if (!wcscmp(what, L"--person") && ask.folder_count < 24) ask.folders[ask.folder_count++] = value;
 #ifdef LOCK_BENCH
-    else if (!wcscmp(what, L"--skip")) skipped |= !wcscmp(value, L"disks") ? SKIP_DISKS : !wcscmp(value, L"desktop") ? SKIP_DESKTOP : !wcscmp(value, L"limits") ? SKIP_LIMITS : !wcscmp(value, L"profile") ? SKIP_PROFILE : !wcscmp(value, L"screen") ? SKIP_SCREEN : SKIP_SMALL;
+    else if (!wcscmp(what, L"--skip")) skipped |= !wcscmp(value, L"disks") ? SKIP_DISKS : !wcscmp(value, L"desktop") ? SKIP_DESKTOP : !wcscmp(value, L"limits") ? SKIP_LIMITS : !wcscmp(value, L"profile") ? SKIP_PROFILE : SKIP_SCREEN;
+    else if (!wcscmp(what, L"--kind")) {
+      if (!wcscmp(value, L"none")) kind_of_box = 0;
+      kind_of_box |= !wcscmp(value, L"small") ? SMALL : !wcscmp(value, L"names") ? NAMES : !wcscmp(value, L"deny") ? NAMES | DENY : 0;
+      for (int service = 0; service < MAY_COUNT; service += 1) if (!wcscmp(value, MAY[service].name)) kind_of_box |= FIRST_MAY << service;
+    }
 #endif
     else fail(FAULT_WORDS, "a word nobody knows", 0);
   }

@@ -5,6 +5,10 @@
 //                                            administrator's rights, with this
 //                                            program's streams, and ends with it
 //   reach around                             what a program finds itself in here
+//   reach rights                             who may use the person's screen here
+//   reach child                              does it start another program
+//   reach letter <X:> <folder>               a disk's letter for a folder, or
+//   reach letter <X:>                        that letter gone again
 //   reach leave <folder>                     files there with lists of their own
 //   reach out --own <folder> --library <file> --name <a name on the internet>
 //             --url <http://…/> --link <made-up:words> --command <line>
@@ -29,6 +33,7 @@
 #define NTDDI_VERSION 0x0A000006
 #include <winsock2.h>
 #include <windows.h>
+#include <aclapi.h>
 #include <iphlpapi.h>
 #include <icmpapi.h>
 #include <ole2.h>
@@ -160,6 +165,97 @@ static int around(void) {
     if (QueryInformationJobObject(NULL, JobObjectBasicUIRestrictions, &screen, sizeof screen, NULL)) say_number("jobScreenLimits", screen.UIRestrictionsClass);
   }
   return 0;
+}
+
+// Who may use a station or a desktop: a line per right, with the kind of name
+// it is for and never the name.
+static void say_rights(const char *what, HANDLE object) {
+  PACL list = NULL;
+  PSECURITY_DESCRIPTOR held = NULL;
+  HANDLE own = NULL;
+  DWORD size = 0;
+  static ULONG_PTR person[64], groups[4096];
+  if (GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list, NULL, &held) != ERROR_SUCCESS || !list) {
+    say_number(what, GetLastError());
+    return;
+  }
+  OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &own);
+  GetTokenInformation(own, TokenUser, person, sizeof person, &size);
+  if (!GetTokenInformation(own, TokenGroups, groups, sizeof groups, &size)) ((TOKEN_GROUPS *)groups)->GroupCount = 0;
+  for (WORD at = 0; at < list->AceCount; at += 1) {
+    ACCESS_ALLOWED_ACE *ace;
+    wchar_t *text = NULL;
+    char line[200];
+    const char *who = "somebody";
+    if (!GetAce(list, at, (void **)&ace)) continue;
+    PSID sid = (PSID)&ace->SidStart;
+    ConvertSidToStringSidW(sid, &text);
+    if (EqualSid(sid, ((TOKEN_USER *)person)->User.Sid)) who = "person";
+    else if (!text) who = "unreadable";
+    else if (!wcscmp(text, L"S-1-1-0")) who = "everyone";
+    else if (!wcscmp(text, L"S-1-5-12")) who = "restricted";
+    else if (!wcscmp(text, L"S-1-5-18")) who = "windows";
+    else if (!wcscmp(text, L"S-1-5-32-544")) who = "administrators";
+    else if (!wcscmp(text, L"S-1-15-2-1")) who = "every-box";
+    else if (!wcscmp(text, L"S-1-15-2-2")) who = "every-small-box";
+    else if (!wcsncmp(text, L"S-1-15-2-", 9)) who = "a-box";
+    else if (!wcsncmp(text, L"S-1-15-3-", 9)) who = "a-service";
+    else if (!wcsncmp(text, L"S-1-9-", 6)) who = "ours";
+    else if (!wcsncmp(text, L"S-1-5-5-", 8)) who = "a-sign-in";
+    for (DWORD group = 0; group < ((TOKEN_GROUPS *)groups)->GroupCount; group += 1) {
+      const SID_AND_ATTRIBUTES *one = &((TOKEN_GROUPS *)groups)->Groups[group];
+      if ((one->Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID && EqualSid(one->Sid, sid)) who = "this-sign-in";
+    }
+    snprintf(line, sizeof line, "%s/%lu/%lx/%s", ace->Header.AceType == ACCESS_DENIED_ACE_TYPE ? "no" : "yes", (unsigned long)ace->Header.AceFlags, (unsigned long)ace->Mask, who);
+    say(what, line);
+    LocalFree(text);
+  }
+}
+
+static int rights(void) {
+  HWINSTA station = OpenWindowStationW(L"WinSta0", FALSE, READ_CONTROL);
+  HDESK desktop = OpenDesktopW(L"Default", 0, FALSE, READ_CONTROL);
+  if (station) say_rights("station", station);
+  else say_number("station", GetLastError());
+  if (desktop) say_rights("desktop", desktop);
+  else say_number("desktop", GetLastError());
+  station = OpenWindowStationW(L"WinSta0", FALSE, WRITE_DAC);
+  if (station) say("stationChanges", "yes");
+  else say_number("stationChanges", GetLastError());
+  desktop = OpenDesktopW(L"Default", 0, FALSE, WRITE_DAC);
+  if (desktop) say("desktopChanges", "yes");
+  else say_number("desktopChanges", GetLastError());
+  return 0;
+}
+
+// ------------------------------------------------------------------- small jobs
+
+// This program again, as a program would start one: with its console, and
+// without any.
+static int child(void) {
+  wchar_t self[MAX_PATH], line[MAX_PATH + 20];
+  const struct { const char *name; DWORD how; } ways[] = { { "beside", 0 }, { "hidden", CREATE_NO_WINDOW }, { "alone", DETACHED_PROCESS } };
+  GetModuleFileNameW(NULL, self, MAX_PATH);
+  for (int at = 0; at < 3; at += 1) {
+    STARTUPINFOW start;
+    PROCESS_INFORMATION made;
+    DWORD code = 0;
+    ZeroMemory(&start, sizeof start);
+    start.cb = sizeof start;
+    swprintf(line, MAX_PATH + 20, L"\"%ls\" nothing", self);
+    if (!CreateProcessW(self, line, NULL, NULL, FALSE, ways[at].how, NULL, NULL, &start, &made)) {
+      say_number(ways[at].name, GetLastError());
+      continue;
+    }
+    if (WaitForSingleObject(made.hProcess, 5000) != WAIT_OBJECT_0) say(ways[at].name, "late");
+    else if (GetExitCodeProcess(made.hProcess, &code) && code == 0) say(ways[at].name, "yes");
+    else say_number(ways[at].name, code);
+  }
+  return 0;
+}
+
+static int letter(const wchar_t *name, const wchar_t *folder) {
+  return DefineDosDeviceW(folder ? 0 : DDD_REMOVE_DEFINITION, name, folder) ? 0 : failed("the letter");
 }
 
 // -------------------------------------------- files with lists of their own
@@ -372,6 +468,10 @@ int wmain(int count, wchar_t **words) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   if (count >= 3 && !wcscmp(words[1], L"person")) end = as_person();
   else if (count == 2 && !wcscmp(words[1], L"around")) end = around();
+  else if (count == 2 && !wcscmp(words[1], L"rights")) end = rights();
+  else if (count == 2 && !wcscmp(words[1], L"child")) end = child();
+  else if (count == 2 && !wcscmp(words[1], L"nothing")) end = 0;
+  else if (count >= 3 && !wcscmp(words[1], L"letter")) end = letter(words[2], count > 3 ? words[3] : NULL);
   else if (count == 3 && !wcscmp(words[1], L"leave")) end = leave(words[2]);
   else if (count >= 2 && !wcscmp(words[1], L"out")) {
     for (int at = 2; at + 1 < count; at += 2) {
