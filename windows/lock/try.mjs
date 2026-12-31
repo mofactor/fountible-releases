@@ -86,7 +86,8 @@ const flag = (name) => {
 /** What the report says when the lock as it ships keeps everything from starting. */
 const INSTEAD = "ALL THE REST IS TRIED IN";
 /** Kinds of box, the most shut first (lock.c, `kind_of_box`). */
-const KINDS = [["small", "few", "registry"], ["small", "few", "people", "registry"], ["small", "few", "crypto", "registry"], ["small", "names", "registry"], ["small", "names", "crypto", "registry"]];
+const KINDS = [["small", "few", "registry", "doors"], ["small", "few", "registry", "also:person"], ["small", "few", "registry", "also:S-1-5-4"], ["small", "few", "registry", "also:S-1-2-0"], ["small", "few", "registry", "also:S-1-2-1"],
+  ["small", "few", "people", "registry", "also:S-1-5-15"], ["small", "few", "registry", "also:S-1-5-113"], ["small", "few", "people", "registry", "also:S-1-5-4", "also:S-1-2-0", "also:S-1-2-1", "also:S-1-5-15", "also:S-1-5-113", "also:S-1-5-64-10"], ["small", "names", "registry"]];
 /** A line of trouble, among others that a program says at its end. */
 const TELLS = /error|lock:|assert|\bsh(?:\.exe)?: /i;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -173,7 +174,7 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
   /** The words for one start. `skip` leaves a part of the lock out and `kind`
    *  takes another box: only the bench's own build knows those. */
   function wordsFor(profile, program, args, { skip = [], kind = chosen } = {}) {
-    const other = [...(kind === null ? [] : ["none", ...kind].flatMap((what) => ["--kind", what])), ...skip.flatMap((what) => ["--skip", what])];
+    const other = [...(kind === null ? [] : ["none", ...kind].flatMap((what) => (what.startsWith("also:") ? ["--also", what.slice(5)] : what === "tell" ? ["--tell", "all"] : ["--kind", what]))), ...skip.flatMap((what) => ["--skip", what])];
     const from = other.length > 0 ? bench : lock;
     const locked = from.lockedStart(profile, program, args);
     if (!profile.includes('"take"')) locked.args.splice(1, 0, ...other);
@@ -202,7 +203,7 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
         const bytes = Buffer.concat(out);
         // Its first line of trouble, with every path cut to its last name.
         const fault = err.trim().split("\n").filter((line) => line.trim() !== "").sort((a, b) => TELLS.test(b) - TELLS.test(a))[0]?.replace(/[A-Za-z]:[\\/][^'"\n]*[\\/]/g, "").trim().slice(0, 160);
-        resolve({ code: exit, late, bytes, out: bytes.toString("utf8"), fault, ms: Math.round(performance.now() - began) });
+        resolve({ code: exit, late, bytes, out: bytes.toString("utf8"), err, fault, ms: Math.round(performance.now() - began) });
       };
       child.once("error", () => end(null));
       child.once("close", end);
@@ -232,10 +233,12 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
 
   if (later) {
     await part("a disk that comes later", async () => {
-      const end = await script("console.log('up'); setInterval(() => {}, 1000)", { limitMs: 60_000, started: (child) => child.stdout.once("data", () => fs.writeFileSync(later.flag, "now")) });
-      must("an open disk that comes later ends the start", end.code === FAULTS.disk, said(end));
+      const end = await script("console.log('up'); setInterval(() => {}, 1000)", { limitMs: 25_000, started: (child) => child.stdout.once("data", () => fs.writeFileSync(later.flag, "now")) });
+      const look = await script("try { require('node:fs').readdirSync(process.argv[1]); console.log('open'); } catch (error) { console.log(error.code); }", { skip: ["disks"], bare: true, args: [`${later.letter}:\\`] });
+      const open = look.out.trim() === "open";
       const next = await go({ args: ["-p", "1"] });
-      must("nothing runs beside an open disk", next.code === FAULTS.disk, said(next));
+      note("a disk put in while a program runs", { put: fs.existsSync(`${later.letter}:\\secret.txt`), inside: look.out.trim() || said(look), running: said(end), next: said(next) });
+      must("a disk that comes later is shut, or ends the start", fs.existsSync(`${later.letter}:\\secret.txt`) && (open ? end.code === FAULTS.disk && next.code === FAULTS.disk : look.out.trim() !== "" && next.code === 0), said(end));
     });
     return report;
   }
@@ -304,7 +307,8 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     const found = [];
     const one = async (kind) => {
       const name = kind.join("+");
-      const [starts, child, again, got] = [await script("console.log(1 + 1)", { kind, bare: true }), await script(CHILD, { kind }), await go({ kind, program: reach, args: ["child"] }), await ask({ kind })];
+      const [starts, child, again, got] = [await script("console.log(1 + 1)", { kind, bare: true }), await script(CHILD, { kind }), await go({ kind, program: reach, args: ["child"] }), await ask({ kind }, fs.mkdirSync(path.join(temp, `asks-${name}`.replaceAll(":", "")), { recursive: true }))];
+      if (kind.includes("doors")) note(`doors ${name}`, (await script("console.log(1 + 1)", { kind: [...kind, "tell"], bare: true })).err.trim().split(/\r?\n/));
       const asked = ["out", "--own", work, "--library", path.join(bin, "files.mjs"), "--name", "kind.example.com", "--url", "http://127.0.0.1:9/", "--link", `runnable-try:in-${name}`, "--command", "cmd.exe /c exit"];
       const answers = await go({ kind, program: reach, args: asked, limitMs: 60_000 });
       const wrong = got.ok ? faultsOf(got) : [String(got.detail)];
@@ -313,8 +317,8 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     };
     for (let at = 0; at < KINDS.length; at += 3) await Promise.all(KINDS.slice(at, at + 3).map(one));
     note("the person's screen, after", (await plainly(reach, ["rights"])).out.trim().split(/\r?\n/));
-    const [ships, itsSelf] = [await script("console.log(1 + 1)", { bare: true }), await ask()];
-    if (ships.out.trim() === "2" && itsSelf.ok && faultsOf(itsSelf).length === 0) return;
+    const [ships, itsSelf] = [await script(CHILD), await ask()];
+    if (ships.out.trim() === "1" && itsSelf.ok && faultsOf(itsSelf).length === 0) return;
     // One part that fails here mustn't hide all the rest.
     const best = found.filter((one) => one.works).sort((a, b) => a.wrong.length - b.wrong.length || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind))[0];
     chosen = best?.kind ?? ["none"];
@@ -951,7 +955,7 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
 
   await part("his commands run in the small sh", async () => {
     // The app's own way to it: from its maker, checked, alone in its folder.
-    const own = createSiteTools({ folder: place("tools"), binary: node });
+    const own = createSiteTools({ folder: path.join(room, "tools"), binary: node });
     const shell = await time("fetching the shell", async () => (await own.ensure({ only: "shell" })).binary);
     // The spare one doesn't know letters of other languages (localSiteTools.cjs).
     const plain = path.basename(path.dirname(shell)).endsWith("-plain");
@@ -995,7 +999,7 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
 
   // Whether real work goes on in the other kinds of box too.
   await part("real work in each kind of box", async () => {
-    const own = createSiteTools({ folder: place("tools"), binary: node });
+    const own = createSiteTools({ folder: path.join(room, "tools"), binary: node });
     const shell = await own.ensure({ only: "shell" }).then((made) => made.binary, () => null);
     for (const kind of KINDS) {
       const name = kind.join("+");
@@ -1173,7 +1177,7 @@ async function main() {
       takeOut(shared, "later");
       const flagged = path.join(shared, "now.txt");
       childProcess.spawn(process.execPath, [fileURLToPath(import.meta.url), "--put-in", JSON.stringify({ folder: shared, name: "later", letter, flag: flagged })], { stdio: "ignore", windowsHide: true });
-      more("later", { later: { flag: flagged } });
+      more("later", { later: { letter, flag: flagged } });
       takeOut(shared, "later");
       const kinds = { fat32: "fat32", exfat: "exfat", ntfs: "ntfs" };
       disks.push(...Object.keys(kinds));

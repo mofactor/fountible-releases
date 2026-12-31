@@ -288,13 +288,16 @@ function createWindowsLock(deps) {
 
   /**
    * `node_modules` in a runnable's folder, leading to the libraries. No program
-   * in a box may make a link, so the app does, and only where nothing is: what
-   * Bro's programs put there is removed inside the lock (files.mjs), never here.
+   * in a box may make a link, so the app does, and only where nothing is or a
+   * link: what Bro's programs put there is removed inside the lock (files.mjs),
+   * never here. Of a link that leads elsewhere only the link itself goes:
+   * Windows deletes no folder this way.
    */
   async function linkLibraries(work, libraries) {
     const link = path.join(work, "node_modules");
     const there = await fsp.readlink(link).catch(() => null);
     if (there !== null && path.resolve(there) === path.resolve(libraries)) return true;
+    if (there !== null) await fsp.unlink(link).catch(() => undefined);
     return fsp.symlink(libraries, link, "junction").then(() => true, () => false);
   }
 

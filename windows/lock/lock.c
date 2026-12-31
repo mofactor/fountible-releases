@@ -454,7 +454,7 @@ enum { SKIP_DISKS = 1, SKIP_DESKTOP = 2, SKIP_LIMITS = 4, SKIP_PROFILE = 8, SKIP
 // and the person's sign-in isn't in it (`smaller_token`).
 // FEW: nor is any other name of the person's: Windows' settings of theirs are
 // shut too. PEOPLE: "signed in" is in the list as well.
-enum { SMALL = 1, NAMES = 2, FEW = 4, PEOPLE = 8, FIRST_MAY = 16 };
+enum { SMALL = 1, NAMES = 2, FEW = 4, PEOPLE = 8, DOORS = 16, FIRST_MAY = 32 };
 static unsigned kind_of_box = SMALL | NAMES | FEW | (FIRST_MAY << 1);
 
 // Windows makes these numbers from a service's name: S-1-15-3-1024 and the
@@ -600,6 +600,59 @@ static void open_station(void) {
 // it twice: once as ever, and once as if it had the names in the list only.
 // The list has every name this program has but the sign-in's, which is what
 // opens the person's desktops, and OURS. No privilege is left either.
+#ifdef LOCK_BENCH
+static const wchar_t *also[16];
+static int also_count = 0;
+static BOOL tell = FALSE;
+
+static void told(const char *what, DWORD number) {
+  char line[120];
+  int length = snprintf(line, sizeof line, "%s %lu\n", what, (unsigned long)number);
+  if (tell && length > 0) say(line, (size_t)length, STD_ERROR_HANDLE);
+}
+
+// Can the box's own place for names be opened to OURS?
+static void open_doors(PSID box) {
+  wchar_t path[600], *text = NULL;
+  DWORD session = 0;
+  ProcessIdToSessionId(GetCurrentProcessId(), &session);
+  ConvertSidToStringSidW(box, &text);
+  swprintf(path, 600, L"\\\\.\\pipe\\Sessions\\%lu\\AppContainerNamedObjects\\%ls\\", (unsigned long)session, text);
+  for (int slash = 1; slash >= 0; slash -= 1) {
+    if (!slash) path[wcslen(path) - 1] = 0;
+    HANDLE place = CreateFileW(path, READ_CONTROL | WRITE_DAC, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    told(slash ? "pipes/slash" : "pipes/plain", place == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+    if (place == INVALID_HANDLE_VALUE) {
+      place = CreateFileW(path, READ_CONTROL, 7, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+      told("pipes/read-only", place == INVALID_HANDLE_VALUE ? GetLastError() : 0);
+    }
+    if (place == INVALID_HANDLE_VALUE) continue;
+    PSECURITY_DESCRIPTOR held = NULL, fresh = NULL;
+    PACL list = NULL;
+    DWORD error = GetSecurityInfo(place, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list, NULL, &held);
+    told("pipes/rights", error);
+    wchar_t *words = NULL;
+    if (!error && ConvertSecurityDescriptorToStringSecurityDescriptorW(held, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &words, NULL)) {
+      wchar_t more[2000], *ours_text = NULL;
+      char line[80];
+      for (WORD at = 0; list && at < list->AceCount; at += 1) {
+        ACCESS_ALLOWED_ACE *ace;
+        wchar_t *who = NULL;
+        GetAce(list, at, (void **)&ace);
+        ConvertSidToStringSidW((PSID)&ace->SidStart, &who);
+        snprintf(line, sizeof line, "pipes/%s/%x/%.12ls", ace->Header.AceType ? "no" : "yes", ace->Header.AceFlags, who ? who : L"?");
+        told(line, ace->Mask);
+      }
+      ConvertSidToStringSidW(ours(), &ours_text);
+      swprintf(more, 2000, L"%ls(A;OICI;GA;;;%ls)", words, ours_text);
+      if (ConvertStringSecurityDescriptorToSecurityDescriptorW(more, SDDL_REVISION_1, &fresh, NULL)) told("pipes/opened", SetKernelObjectSecurity(place, DACL_SECURITY_INFORMATION, fresh) ? 0 : GetLastError());
+    }
+    CloseHandle(place);
+    break;
+  }
+}
+#endif
+
 static HANDLE smaller_token(PSID box) {
   HANDLE own = NULL, made = NULL;
   DWORD size = 0;
@@ -610,7 +663,7 @@ static HANDLE smaller_token(PSID box) {
   GetTokenInformation(own, TokenUser, NULL, 0, &size);
   TOKEN_USER *person = room(size);
   if (!GetTokenInformation(own, TokenUser, person, size, &size)) fail(FAULT_BOX, "whose program this is", GetLastError());
-  SID_AND_ATTRIBUTES *names = room((groups->GroupCount + 4) * sizeof *names);
+  SID_AND_ATTRIBUTES *names = room((groups->GroupCount + 24) * sizeof *names);
   static const wchar_t *const few[] = { L"S-1-1-0", L"S-1-5-32-545", L"S-1-5-11" };
   DWORD count = 0;
   names[count++].Sid = ours();
@@ -622,6 +675,19 @@ static HANDLE smaller_token(PSID box) {
     if ((is & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID) continue;
     names[count++].Sid = groups->Groups[at].Sid;
   }
+#ifdef LOCK_BENCH
+  for (DWORD at = 0; at < groups->GroupCount; at += 1) {
+    wchar_t *who = NULL;
+    char line[80];
+    ConvertSidToStringSidW(groups->Groups[at].Sid, &who);
+    snprintf(line, sizeof line, "group/%.12ls", who);
+    told(line, groups->Groups[at].Attributes);
+  }
+  for (int at = 0; at < also_count; at += 1) {
+    if (!wcscmp(also[at], L"person")) names[count++].Sid = person->User.Sid;
+    else if (!ConvertStringSidToSidW(also[at], &names[count++].Sid)) fail(FAULT_BOX, "names", GetLastError());
+  }
+#endif
   if (!CreateRestrictedToken(own, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, count, names, &made)) fail(FAULT_BOX, "no smaller rights", GetLastError());
   // What its programs make without a word about rights: theirs, by every name
   // they are asked for, and the person's.
@@ -834,6 +900,9 @@ static int run(PSID box, const folder_t *folders, int folder_count, wchar_t **wo
   }
   DWORD letters = GetLogicalDrives();
   HANDLE token = prove(made.hProcess, job, box, services, none.CapabilityCount, folders, folder_count);
+#ifdef LOCK_BENCH
+  if (kind_of_box & DOORS) open_doors(box);
+#endif
   if (ResumeThread(made.hThread) == (DWORD)-1) fail(FAULT_START, "the program didn't go on", GetLastError());
   CloseHandle(made.hThread);
   // The app hears the end of the output when the program's own end closes it.
@@ -1133,9 +1202,11 @@ int wmain(int count, wchar_t **words) {
     else if (!wcscmp(what, L"--person") && ask.folder_count < 24) ask.folders[ask.folder_count++] = value;
 #ifdef LOCK_BENCH
     else if (!wcscmp(what, L"--skip")) skipped |= !wcscmp(value, L"disks") ? SKIP_DISKS : !wcscmp(value, L"desktop") ? SKIP_DESKTOP : !wcscmp(value, L"limits") ? SKIP_LIMITS : !wcscmp(value, L"profile") ? SKIP_PROFILE : SKIP_SCREEN;
+    else if (!wcscmp(what, L"--also") && also_count < 16) also[also_count++] = value;
+    else if (!wcscmp(what, L"--tell")) tell = TRUE;
     else if (!wcscmp(what, L"--kind")) {
       if (!wcscmp(value, L"none")) kind_of_box = 0;
-      kind_of_box |= !wcscmp(value, L"small") ? SMALL : !wcscmp(value, L"names") ? NAMES : !wcscmp(value, L"few") ? NAMES | FEW : !wcscmp(value, L"people") ? PEOPLE : 0;
+      kind_of_box |= !wcscmp(value, L"small") ? SMALL : !wcscmp(value, L"names") ? NAMES : !wcscmp(value, L"few") ? NAMES | FEW : !wcscmp(value, L"people") ? PEOPLE : !wcscmp(value, L"doors") ? DOORS : 0;
       for (int service = 0; service < MAY_COUNT; service += 1) if (!wcscmp(value, MAY[service].name)) kind_of_box |= FIRST_MAY << service;
     }
 #endif

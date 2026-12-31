@@ -188,15 +188,21 @@ const STARTER = (name) => ({
 /** The folder as it is worked in: its libraries linked, and a page to start
  *  from when it is empty. `kept`: the files that made what its frame shows, to
  *  say what was changed since. On Windows no program in the lock may make a
- *  link: the app does, once what was in its place is gone (runnables.cjs). */
+ *  link, nor always see where one leads (24H2): the app does both, once what
+ *  else was in its place is gone (runnables.cjs). */
 async function begin({ name, kept }) {
   await openRoot();
   const link = path.join(ROOT, "node_modules");
-  const there = await fs.readlink(link).catch(() => null);
-  if (there === null || path.resolve(there) !== path.resolve(KIT)) {
-    // Of a link only the link itself goes, on Windows too, never what it leads to.
-    await fs.rm(link, { recursive: true, force: true });
-    if (!WINDOWS) await fs.symlink(KIT, link);
+  if (WINDOWS) {
+    const there = (await fs.readdir(ROOT, { withFileTypes: true })).find((entry) => entry.name.toLowerCase() === "node_modules");
+    if (there && !there.isSymbolicLink()) await fs.rm(link, { recursive: true, force: true });
+  } else {
+    const there = await fs.readlink(link).catch(() => null);
+    if (there === null || path.resolve(there) !== path.resolve(KIT)) {
+      // Of a link only the link itself goes, never what it leads to.
+      await fs.rm(link, { recursive: true, force: true });
+      await fs.symlink(KIT, link);
+    }
   }
   const before = await list();
   // A kept copy has no empty folders, and a script may count on these.
