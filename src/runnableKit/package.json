@@ -1,0 +1,32 @@
+{
+  "name": "runnable-kit",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The ready-made libraries a runnable may use (contract 35). Exact versions, installed by the app from the lock file beside it.",
+  "type": "module",
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "@fontsource-variable/fraunces": "6.0.0",
+    "@fontsource-variable/inter": "6.0.0",
+    "@fontsource-variable/jetbrains-mono": "6.0.0",
+    "@fontsource-variable/outfit": "6.0.0",
+    "@fontsource-variable/space-grotesk": "6.0.0",
+    "@fontsource/anton": "6.0.0",
+    "@fontsource/barlow-condensed": "6.0.0",
+    "@fontsource/dm-mono": "6.0.0",
+    "@fontsource/press-start-2p": "6.0.0",
+    "@gltf-transform/core": "4.5.1",
+    "@gltf-transform/extensions": "4.5.1",
+    "@gltf-transform/functions": "4.5.1",
+    "d3": "7.9.2",
+    "matter-js": "0.20.0",
+    "papaparse": "5.7.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sharp": "0.35.6",
+    "simplex-noise": "4.0.3",
+    "three": "0.186.1",
+    "three-mesh-bvh": "0.10.1",
+    "vite": "7.3.6"
+  }
+}
