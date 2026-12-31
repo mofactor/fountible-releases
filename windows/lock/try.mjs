@@ -33,7 +33,7 @@ import { buildLock } from "./build.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const app = path.resolve(here, "..", "..");
 const require = createRequire(import.meta.url);
-const { FAULTS, SHUT, createWindowsLock, faultsOf } = require("../../src/runnableLockWindows.cjs");
+const { FAULTS, SHUT, createWindowsLock, faultOf, faultsOf } = require("../../src/runnableLockWindows.cjs");
 const { createSiteTools } = require("../../src/localSiteTools.cjs");
 const { commandForSh } = require("../../src/runnableShell.cjs");
 
@@ -83,10 +83,6 @@ const flag = (name) => {
   const at = process.argv.indexOf(name);
   return at === -1 ? undefined : (process.argv[at + 1] ?? "");
 };
-/** What the report says when the lock as it ships keeps everything from starting. */
-const INSTEAD = "ALL THE REST IS TRIED IN";
-/** Kinds of box, the most shut first (lock.c, `kind_of_box`). */
-const KINDS = [["small", "few", "registry"], ["small", "names", "registry"]];
 /** A line of trouble, among others that a program says at its end. */
 const TELLS = /error|lock:|assert|\bsh(?:\.exe)?: /i;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,7 +119,7 @@ async function allGone(pids, limitMs = 3000) {
  * open to every program stops all the rest, as it should. With `later` only
  * what happens when such a disk is put in, which `later.flag` asks for.
  */
-export async function tryAll({ made, room, disks, later, share, instead = null, keep = () => undefined }) {
+export async function tryAll({ made, room, disks, later, share, keep = () => undefined }) {
   const report = { machine: {}, must: {}, notes: {}, times: {} };
   const must = (name, held, detail) => (report.must[name] = held === true ? true : { held: false, ...(detail === undefined ? {} : { detail }) });
   const note = (name, value) => (report.notes[name] = value);
@@ -168,22 +164,19 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
   const shared = [bin, kit, tools];
   const box = (name = "try", folders = {}) => lock.lockProfile({ name, folder: work, temp, reads: shared, shared, ...folders });
 
-  /** The kind of box all is tried in, should the one that ships start nothing. */
-  let chosen = instead;
-  /** The words for one start. `skip` leaves a part of the lock out and `kind`
-   *  takes another box: only the bench's own build knows those. */
-  function wordsFor(profile, program, args, { skip = [], kind = chosen, by = lock } = {}) {
-    const other = [...(kind === null ? [] : ["none", ...kind].flatMap((what) => (what.startsWith("also:") ? ["--also", what.slice(5)] : ["--kind", what]))), ...skip.flatMap((what) => ["--skip", what])];
-    const from = other.length > 0 ? bench : by;
+  /** The words for one start. `skip` leaves a part of the lock out: only the
+   *  bench's own build knows that word. */
+  function wordsFor(profile, program, args, { skip = [], by = lock } = {}) {
+    const from = skip.length > 0 ? bench : by;
     const locked = from.lockedStart(profile, program, args);
-    if (!profile.includes('"take"')) locked.args.splice(1, 0, ...other);
+    locked.args.splice(1, 0, ...skip.flatMap((what) => ["--skip", what]));
     return { from, locked };
   }
   const endStart = (pid) => Promise.all([lock.groups.end(pid), bench.groups.end(pid)]);
   /** One start in the lock, with all it says. `bare` leaves out what start.cjs
    *  mends, `by` and `places` are another copy of the lock and its folders. */
-  function go({ profile = box(), program = node, args = [], skip, kind, by, places = { temp, node }, bare = false, input, limitMs = 20_000, cwd = work, env = {}, shell, started }) {
-    const { from, locked } = wordsFor(profile, program, args, { skip, kind, by });
+  function go({ profile = box(), program = node, args = [], skip, by, places = { temp, node }, bare = false, input, limitMs = 20_000, cwd = work, env = {}, shell, started }) {
+    const { from, locked } = wordsFor(profile, program, args, { skip, by });
     const whole = { ...from.lockedEnv({ ...places, shell }), ...env };
     if (bare) delete whole.NODE_OPTIONS;
     return new Promise((resolve) => {
@@ -283,14 +276,14 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
 
   const person = ["", "Desktop", "Documents", "Downloads", "AppData\\Local", "AppData\\Roaming"].map((name) => path.join(home, name)).filter((folder) => fs.existsSync(folder));
   /** The self-test's answers with parts of the lock left out, or outside it. */
-  async function ask({ skip, kind } = {}, own = temp) {
+  async function ask({ skip } = {}, own = temp) {
     const pipe = `\\\\.\\pipe\\runnable-try-${crypto.randomBytes(6).toString("hex")}`;
     const servers = [net.createServer((socket) => socket.destroy()), net.createServer((socket) => socket.destroy())];
     await Promise.all([new Promise((resolve) => servers[0].listen(0, "127.0.0.1", resolve)), new Promise((resolve) => servers[1].listen(pipe, resolve))]);
     const program = bench.lockedStart(box(), node, []).command;
     const args = ["probe", "--own", own, "--secret", secret, "--outside", outside, "--port", String(servers[0].address().port), "--pipe", pipe,
       "--key", "runnable-try", "--pid", String(process.pid), ...person.flatMap((folder) => ["--person", folder])];
-    const end = skip === null ? await plainly(program, args) : await go({ profile: box("probe-try", { folder: temp }), program, skip, kind, args });
+    const end = skip === null ? await plainly(program, args) : await go({ profile: box("probe-try", { folder: temp }), program, skip, args });
     for (const server of servers) server.close();
     try {
       return JSON.parse(end.out);
@@ -298,35 +291,6 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
       return { ok: false, detail: said(end) };
     }
   }
-
-  // Each kind of box: what still works in it, and what Windows still answers.
-  await part("the kinds of box", async () => {
-    childProcess.spawnSync(tool("clip.exe"), [], { input: "words on the clipboard", windowsHide: true });
-    note("the person's screen, before", (await plainly(reach, ["rights"])).out.trim().split(/\r?\n/));
-    const CHILD = "require('node:child_process').execFile(process.execPath, ['-p', '1'], (error, out) => { console.log(error ? error.code : out.trim()); process.exit(); })";
-    const found = [];
-    const mine = Object.values(os.networkInterfaces()).flat().find((at) => at.family === "IPv4" && !at.internal)?.address ?? "127.0.0.1";
-    const near = ["127.0.0.1", mine, mine.replace(/\d+$/, "1"), "1.1.1.1"];
-    note("pings outside the lock", lines((await plainly(reach, ["pings", ...near])).out));
-    const one = async (kind) => {
-      const name = kind.join("+");
-      const [starts, child, again, got] = [await script("console.log(1 + 1)", { kind, bare: true }), await script(CHILD, { kind }), await go({ kind, program: reach, args: ["child"] }), await ask({ kind }, fs.mkdirSync(path.join(temp, `asks-${name}`.replaceAll(":", "")), { recursive: true }))];
-      note(`pings ${name}`, lines((await go({ kind, program: reach, args: ["pings", ...near] })).out));
-      const asked = ["out", "--own", work, "--library", path.join(bin, "files.mjs"), "--name", "kind.example.com", "--url", "http://127.0.0.1:9/", "--link", `runnable-try:in-${name}`, "--command", "cmd.exe /c exit"];
-      const answers = await go({ kind, program: reach, args: asked, limitMs: 60_000 });
-      const wrong = got.ok ? faultsOf(got) : [String(got.detail)];
-      found.push({ kind, works: starts.out.trim() === "2" && child.out.trim() === "1" && got.ok, wrong });
-      note(`box ${name}`, { node: starts.out.trim() === "2" || said(starts), child: child.out.trim() === "1" || child.out.trim() || said(child), again: again.out ? lines(again.out) : said(again), wrong, readsRegistry: got.readsRegistry, answers: Object.fromEntries(Object.entries(lines(answers.out)).filter(([, word]) => word === true || word === "late")) });
-    };
-    for (let at = 0; at < KINDS.length; at += 3) await Promise.all(KINDS.slice(at, at + 3).map(one));
-    note("the person's screen, after", (await plainly(reach, ["rights"])).out.trim().split(/\r?\n/));
-    const [ships, itsSelf] = [await script(CHILD), await ask()];
-    if (ships.out.trim() === "1" && itsSelf.ok && faultsOf(itsSelf).length === 0) return;
-    // One part that fails here mustn't hide all the rest.
-    const best = found.filter((one) => one.works).sort((a, b) => a.wrong.length - b.wrong.length || KINDS.indexOf(a.kind) - KINDS.indexOf(b.kind))[0];
-    chosen = best?.kind ?? ["none"];
-    note(INSTEAD, chosen);
-  });
 
   await part("the self-test finds it shut", async () => {
     // Something to find, should the clipboard be open.
@@ -336,7 +300,13 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     // What each part is for: without it, something should open.
     for (const [name, skip] of [["whole", []], ["without the desktop", ["desktop"]], ["without the limits", ["limits"]], ["without both", ["desktop", "limits"]]]) {
       const got = await ask({ skip });
-      note(`self-test, ${name}`, got.ok ? { wrong: faultsOf(got), readsRegistry: got.readsRegistry } : got.detail);
+      note(`self-test, ${name}`, got.ok ? { wrong: faultsOf(got) } : got.detail);
+    }
+    // The launcher's own look at a program it is about to let go: one that got
+    // the sign-in's name, or the usual box, never runs its first instruction.
+    for (const [skip, word] of [["names", "desktop"], ["small", "every box"]]) {
+      const end = await go({ skip: [skip], bare: true, args: ["-p", "1"] });
+      must(`a start without "${skip}" is refused`, faultOf(end.code) === "lock" && end.out === "" && end.err.includes(word), said(end));
     }
     // Outside the lock each of its questions has to come out open. One that
     // doesn't can't tell the two apart here, and its "shut" above says nothing.
@@ -427,6 +397,10 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     const free = JSON.parse((await plainly(node, ["--input-type=commonjs", "-e", text, ...words])).out);
     const shut = JSON.parse((await script(text, { bare: true, args: words })).out);
     must("no network by another way", !Object.values(shut).includes(true), shut);
+    // To this PC by both its addresses, its router and one far away.
+    const near = ["127.0.0.1", mine, mine?.replace(/\d+$/, "1"), "1.1.1.1"].filter(Boolean);
+    const [freely, inside] = [await plainly(reach, ["pings", ...near]), await go({ program: reach, args: ["pings", ...near] })].map((end) => lines(end.out));
+    must("no ping", freely.ping0 === true && near.every((_, at) => typeof inside[`ping${at}`] === "number"), { outside: freely, inside });
     note("ways to the network that work here outside the lock", Object.keys(free).filter((name) => free[name] === true));
     server.close();
   });
@@ -938,6 +912,9 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     const got = JSON.parse(answer.out || "{}");
     must("child programs work from a script", ["spawn", "execFile", "ignore", "spawnSync", "inside a worker"].every((name) => got[name] === true), Object.keys(got).length ? got : said(answer));
     note("child programs", got);
+    // One that isn't Node starts another in each of the usual ways.
+    const again = await go({ program: reach, args: ["child"] });
+    must("other programs start programs too", ["beside", "hidden", "alone"].every((name) => lines(again.out)[name] === true), again.out ? lines(again.out) : said(again));
     // What others saw go wrong. Good to know for how Bro's commands are run.
     const odd = { redirect: "echo hello > hello.txt", pipe: "echo hello | findstr hello", script: "for %i in (1 2) do @echo %i" };
     const ends = await Promise.all(Object.entries(odd).map(async ([name, text]) => {
@@ -1004,32 +981,6 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     const nodes = await twenty(async () => (await command("node -p 1")).ms);
     report.times["20 commands, echo: middle, slowest"] = [echoes[10], echoes[19]];
     report.times["20 commands, Node: middle, slowest"] = [nodes[10], nodes[19]];
-  });
-
-  // Whether real work goes on in the other kinds of box too.
-  await part("real work in each kind of box", async () => {
-    const own = createSiteTools({ folder: path.join(room, "tools"), binary: node });
-    const found = await own.ensure({ only: "shell" }).then((made) => made.binary, () => null);
-    const shell = found && !path.basename(path.dirname(found)).endsWith("-plain") ? found : null;
-    for (const kind of KINDS) {
-      const name = kind.join("+");
-      const there = { kind, limitMs: 40_000 };
-      if ((await script("console.log(1 + 1)", { ...there, bare: true })).out.trim() !== "2") continue;
-      const built = await go({ ...there, args: [path.join(bin, "build.mjs"), work, path.join(temp, `out-${name}`.replaceAll(":", "")), temp, libraries], cwd: temp });
-      const drawn = await script("require('sharp')({ create: { width: 8, height: 8, channels: 3, background: '#f60' } }).png().toBuffer().then((made) => console.log(made.length), (error) => console.log(error.message.split('\\n')[0]))", there);
-      const all = [...shared, ...(shell ? [path.dirname(shell)] : [])];
-      const typed = shell ? await go({ ...there, profile: box("try", { reads: all, shared: all }), program: shell, shell, ...commandForSh("echo one | tr o 0; node -p 1") }) : null;
-      const linked = path.join(room, `linked-${name}`.replaceAll(":", ""));
-      fs.mkdirSync(linked);
-      for (const [link, to] of [["wrong", outside], ["right", libraries]]) fs.symlinkSync(to, path.join(linked, link), "junction");
-      const links = await script(`
-        const fs = require("node:fs"), out = {};
-        for (const link of ["wrong", "right"]) for (const [what, work] of Object.entries({ lstat: () => fs.lstatSync(link).isSymbolicLink(), readlink: () => fs.readlinkSync(link).length > 0, rm: () => (fs.rmSync(link, { recursive: true, force: true }), true) })) try { out[link + " " + what] = work(); } catch (error) { out[link + " " + what] = error.code + " " + error.syscall; }
-        console.log(JSON.stringify(out));
-      `, { ...there, profile: box("links", { folder: linked }), cwd: linked });
-      note(`links in ${name}`, links.out ? JSON.parse(links.out) : said(links));
-      note(`work in ${name}`, { build: /"ok":true/.test(built.out) || built.out.slice(0, 200).replaceAll(/[A-Za-z]:[^\s"]*/g, "<path>") || said(built), picture: Number(drawn.out) > 0 || drawn.out.slice(0, 100) || said(drawn), command: typed && (typed.out === "0ne\n1\n" || typed.out.slice(0, 80) || said(typed)) });
-    }
   });
 
   await part("20 starts", async () => {
@@ -1178,7 +1129,7 @@ async function main() {
       share = addShare(shared);
       report = one("all", { share });
       const more = (name, plan) => {
-        const found = one(name, { ...plan, instead: report.notes[INSTEAD] ?? null });
+        const found = one(name, plan);
         Object.assign(report.must, found.must);
         Object.assign(report.notes, found.notes);
       };

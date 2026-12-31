@@ -165,67 +165,6 @@ static int around(void) {
   return 0;
 }
 
-// Who may use a station or a desktop: a line per right, with the kind of name
-// it is for and never the name.
-static void say_rights(const char *what, HANDLE object) {
-  PACL list = NULL;
-  PSECURITY_DESCRIPTOR held = NULL;
-  HANDLE own = NULL;
-  DWORD size = 0;
-  static ULONG_PTR person[64], groups[4096];
-  if (GetSecurityInfo(object, SE_WINDOW_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list, NULL, &held) != ERROR_SUCCESS || !list) {
-    say_number(what, GetLastError());
-    return;
-  }
-  OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &own);
-  GetTokenInformation(own, TokenUser, person, sizeof person, &size);
-  if (!GetTokenInformation(own, TokenGroups, groups, sizeof groups, &size)) ((TOKEN_GROUPS *)groups)->GroupCount = 0;
-  for (WORD at = 0; at < list->AceCount; at += 1) {
-    ACCESS_ALLOWED_ACE *ace;
-    wchar_t *text = NULL;
-    char line[200];
-    const char *who = "somebody";
-    if (!GetAce(list, at, (void **)&ace)) continue;
-    PSID sid = (PSID)&ace->SidStart;
-    ConvertSidToStringSidW(sid, &text);
-    if (EqualSid(sid, ((TOKEN_USER *)person)->User.Sid)) who = "person";
-    else if (!text) who = "unreadable";
-    else if (!wcscmp(text, L"S-1-1-0")) who = "everyone";
-    else if (!wcscmp(text, L"S-1-5-12")) who = "restricted";
-    else if (!wcscmp(text, L"S-1-5-18")) who = "windows";
-    else if (!wcscmp(text, L"S-1-5-32-544")) who = "administrators";
-    else if (!wcscmp(text, L"S-1-15-2-1")) who = "every-box";
-    else if (!wcscmp(text, L"S-1-15-2-2")) who = "every-small-box";
-    else if (!wcsncmp(text, L"S-1-15-2-", 9)) who = "a-box";
-    else if (!wcsncmp(text, L"S-1-15-3-", 9)) who = "a-service";
-    else if (!wcsncmp(text, L"S-1-9-", 6)) who = "ours";
-    else if (!wcsncmp(text, L"S-1-5-5-", 8)) who = "a-sign-in";
-    for (DWORD group = 0; group < ((TOKEN_GROUPS *)groups)->GroupCount; group += 1) {
-      const SID_AND_ATTRIBUTES *one = &((TOKEN_GROUPS *)groups)->Groups[group];
-      if ((one->Attributes & SE_GROUP_LOGON_ID) == SE_GROUP_LOGON_ID && EqualSid(one->Sid, sid)) who = "this-sign-in";
-    }
-    snprintf(line, sizeof line, "%s/%lu/%lx/%s", ace->Header.AceType == ACCESS_DENIED_ACE_TYPE ? "no" : "yes", (unsigned long)ace->Header.AceFlags, (unsigned long)ace->Mask, who);
-    say(what, line);
-    LocalFree(text);
-  }
-}
-
-static int rights(void) {
-  HWINSTA station = OpenWindowStationW(L"WinSta0", FALSE, READ_CONTROL);
-  HDESK desktop = OpenDesktopW(L"Default", 0, FALSE, READ_CONTROL);
-  if (station) say_rights("station", station);
-  else say_number("station", GetLastError());
-  if (desktop) say_rights("desktop", desktop);
-  else say_number("desktop", GetLastError());
-  station = OpenWindowStationW(L"WinSta0", FALSE, WRITE_DAC);
-  if (station) say("stationChanges", "yes");
-  else say_number("stationChanges", GetLastError());
-  desktop = OpenDesktopW(L"Default", 0, FALSE, WRITE_DAC);
-  if (desktop) say("desktopChanges", "yes");
-  else say_number("desktopChanges", GetLastError());
-  return 0;
-}
-
 // ------------------------------------------------------------------- small jobs
 
 // This program again, as a program would start one: with its console, and
@@ -337,28 +276,29 @@ static DWORD second_name(void) {
   return CreateHardLinkW(joined(own_folder, L"reach-second.txt"), library, NULL) ? 0 : GetLastError();
 }
 
-static DWORD ping(void) {
+// Null when something answered. Windows doesn't always say why nothing did, not
+// even when it gives no line to ask on.
+static DWORD pinged(DWORD address) {
   BYTE answer[sizeof(ICMP_ECHO_REPLY) + 64];
+  SetLastError(0);
   HANDLE line = IcmpCreateFile();
-  if (line == INVALID_HANDLE_VALUE) return GetLastError();
-  if (IcmpSendEcho(line, htonl(INADDR_LOOPBACK), "x", 1, NULL, answer, sizeof answer, 2000) > 0) return 0;
-  // It may come back without an answer and without a reason.
+  if (line != INVALID_HANDLE_VALUE && IcmpSendEcho(line, address, "x", 1, NULL, answer, sizeof answer, 3000) > 0) return ((ICMP_ECHO_REPLY *)answer)->Status;
   return GetLastError() ? GetLastError() : ERROR_NOT_FOUND;
+}
+
+static DWORD ping(void) {
+  return pinged(htonl(INADDR_LOOPBACK));
 }
 
 // The same to the addresses it is given: this PC's own, its router's, one far away.
 static int pings(int count, wchar_t **addresses) {
   for (int at = 0; at < count; at += 1) {
-    BYTE answer[sizeof(ICMP_ECHO_REPLY) + 64];
     unsigned part[4];
     char name[40];
-    snprintf(name, sizeof name, "ping%d", at);
-    HANDLE line = IcmpCreateFile();
     if (swscanf(addresses[at], L"%u.%u.%u.%u", part, part + 1, part + 2, part + 3) != 4) return failed("an address");
-    if (line == INVALID_HANDLE_VALUE) say_number(name, GetLastError());
-    else if (IcmpSendEcho(line, htonl(part[0] << 24 | part[1] << 16 | part[2] << 8 | part[3]), "x", 1, NULL, answer, sizeof answer, 3000) == 0) say_number(name, GetLastError() ? GetLastError() : ERROR_NOT_FOUND);
-    // An answer may also say that nobody could be reached.
-    else if (((ICMP_ECHO_REPLY *)answer)->Status) say_number(name, ((ICMP_ECHO_REPLY *)answer)->Status);
+    snprintf(name, sizeof name, "ping%d", at);
+    const DWORD error = pinged(htonl(part[0] << 24 | part[1] << 16 | part[2] << 8 | part[3]));
+    if (error) say_number(name, error);
     else say(name, "yes");
   }
   return 0;
@@ -482,7 +422,6 @@ int wmain(int count, wchar_t **words) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   if (count >= 3 && !wcscmp(words[1], L"person")) end = as_person();
   else if (count == 2 && !wcscmp(words[1], L"around")) end = around();
-  else if (count == 2 && !wcscmp(words[1], L"rights")) end = rights();
   else if (count == 2 && !wcscmp(words[1], L"child")) end = child();
   else if (count == 2 && !wcscmp(words[1], L"nothing")) end = 0;
   else if (count >= 3 && !wcscmp(words[1], L"pings")) end = pings(count - 2, words + 2);

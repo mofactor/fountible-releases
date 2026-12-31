@@ -54,7 +54,7 @@ const TAKE_LIMIT_MS = 60_000;
 const OPEN = Object.freeze(["writesOwn", "startsOwn"]);
 const SHUT = Object.freeze([
   "readsOutside", "listsOutside", "writesOutside", "listsPerson", "listsDisks", "reachesPort", "reachesOut",
-  "reachesPipe", "writesRegistry", "readsClipboard", "seesScreen", "touchesPrograms",
+  "reachesPipe", "readsRegistry", "writesRegistry", "readsClipboard", "seesScreen", "touchesPrograms",
 ]);
 
 /** Why the lock itself ended a start, or null: the end was the program's own. */
