@@ -404,14 +404,14 @@ static void grant_folder(const folder_t *folder, PSID box, const wchar_t *progra
   // Each right is given twice: to the box, and to OURS, which is the only name
   // of the two that Windows' second look at a program's rights knows.
   grant_t grant = { { box, ours() }, 2, MAY_READ, take };
-  static DWORD small[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
+  static DWORD every_small[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
   if (folder->kind == SHARE) {
     // Any box of ours may read these: they hold nothing of the person's, and
     // are given once instead of once per runnable.
     PSID sid = NULL;
-    if (!ConvertStringSidToSidW(L"S-1-15-2-2", &sid) || !CopySid(sizeof small, small, sid)) fail(FAULT_RIGHTS, "the name of every small box", GetLastError());
+    if (!ConvertStringSidToSidW(L"S-1-15-2-2", &sid) || !CopySid(sizeof every_small, every_small, sid)) fail(FAULT_RIGHTS, "the name of every small box", GetLastError());
     LocalFree(sid);
-    grant.boxes[0] = small;
+    grant.boxes[0] = every_small;
   }
   right_t rights[4];
   int count = 0;
