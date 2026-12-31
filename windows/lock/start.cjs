@@ -85,7 +85,10 @@ class Line extends Duplex {
       this.meet(new net.Socket({ fd: near, readable: true, writable: true, pauseOnCreate: true }));
       return;
     }
-    const name = path.join(os.tmpdir(), `r-${secret().slice(0, 8)}`);
+    // A socket's name has room for about 100 letters: the shorter way to it.
+    const whole = path.join(os.tmpdir(), `r-${secret().slice(0, 8)}`);
+    const near = path.relative(process.cwd(), whole);
+    const name = near.length < whole.length ? near : whole;
     this.server = net.createServer({ pauseOnConnect: true }, (real) => this.meet(real));
     this.server.on("error", (error) => this.destroy(error));
     this.server.listen(name);
@@ -111,6 +114,11 @@ class Line extends Duplex {
       real.pause();
     }
     for (const work of this.waiting.splice(0)) work(real);
+  }
+
+  /** What Node hands on when one child's stream is given to another as it is. */
+  get _handle() {
+    return this.real?._handle ?? null;
   }
 
   whenMet(work) {

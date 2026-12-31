@@ -215,22 +215,30 @@ static BOOL of_a_box(ACE_HEADER *ace, PSID *boxes, int box_count, BOOL every) {
 // What Windows didn't let `take` near: it does the rest first, then says so.
 static DWORD kept_back = 0;
 
+// GIVE has to work. TRY passes by what can't be given a right: a program can
+// make a file or a folder that lets nobody at its rights, and such a one stays
+// shut, which must not keep the next program from starting. LOOK only asks
+// whether the rights are there.
+enum how { GIVE, TRY, LOOK };
+
+static void passed_by(enum how how, BOOL take, const char *what, DWORD error) {
+  if (take) kept_back = error;
+  else if (how != TRY) fail(FAULT_RIGHTS, what, error);
+}
+
 // Gives one file or folder exactly these rights for these boxes, and leaves
 // everybody else's as they are; with `count` 0 it takes every box's away.
-// Nothing below it is touched. `look` only asks whether they are there.
-// Returns whether they were there already. A file that is gone meanwhile has
-// nothing to give.
-static BOOL set_rights(const wchar_t *path, const right_t *rights, int count, PSID *boxes, int box_count, BOOL look) {
+// Nothing below it is touched. Returns whether they were there already. A file
+// that is gone meanwhile has nothing to give.
+static BOOL set_rights(const wchar_t *path, const right_t *rights, int count, PSID *boxes, int box_count, enum how how) {
+  const BOOL look = how == LOOK;
   HANDLE file = CreateFileW(path, READ_CONTROL | (look ? 0 : WRITE_DAC), FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
                             OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   if (file == INVALID_HANDLE_VALUE) {
     DWORD error = GetLastError();
     if (!look && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)) return TRUE;
-    if (count == 0) {
-      kept_back = error;
-      return FALSE;
-    }
-    fail(FAULT_RIGHTS, "a folder's rights can't be opened", error);
+    passed_by(how, count == 0, "a folder's rights can't be opened", error);
+    return FALSE;
   }
   PACL old = NULL;
   PSECURITY_DESCRIPTOR held = NULL;
@@ -262,6 +270,14 @@ static BOOL set_rights(const wchar_t *path, const right_t *rights, int count, PS
     LocalFree(held);
     CloseHandle(file);
     return ready;
+  }
+  // As long as a list may be, before ours.
+  if (size > MAXWORD) {
+    LocalFree(plain);
+    LocalFree(held);
+    CloseHandle(file);
+    passed_by(how, count == 0, "a list of rights is too long", 0);
+    return FALSE;
   }
 
   // The order Windows keeps: refusals first, then what was given here, then
@@ -303,34 +319,40 @@ static BOOL set_rights(const wchar_t *path, const right_t *rights, int count, PS
   return FALSE;
 }
 
+// `masks`: what each box may do with a file. `how`: with what is below the folder.
 typedef struct {
   PSID boxes[2];
   int box_count;
-  DWORD mask;
+  DWORD masks[2];
+  enum how how;
   BOOL take;
 } grant_t;
 
 // Everything below a folder, whose path is in `path`. A link is a thing of its
-// own here: what it leads to is never touched.
+// own here: what it leads to is never touched. It goes as deep as a path can
+// be long, about 16,000 folders: build.mjs gives this program the stack for it.
 static void walk(wchar_t *path, size_t length, const grant_t *grant) {
   WIN32_FIND_DATAW found;
-  if (length + 2 >= LONGEST) fail(FAULT_RIGHTS, "a path is too long", 0);
+  if (length + 2 >= LONGEST) {
+    passed_by(grant->how, grant->take, "a path is too long", ERROR_FILENAME_EXCED_RANGE);
+    return;
+  }
   wcscpy(path + length, L"\\*");
   HANDLE search = FindFirstFileExW(path, FindExInfoBasic, &found, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
   path[length] = 0;
   if (search == INVALID_HANDLE_VALUE) {
     DWORD error = GetLastError();
     if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return;
-    if (grant->take) {
-      kept_back = error;
-      return;
-    }
-    fail(FAULT_RIGHTS, "a folder can't be listed", error);
+    passed_by(grant->how, grant->take, "a folder can't be listed", error);
+    return;
   }
   do {
     if (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..")) continue;
     size_t name = wcslen(found.cFileName);
-    if (length + name + 2 >= LONGEST) fail(FAULT_RIGHTS, "a path is too long", 0);
+    if (length + name + 2 >= LONGEST) {
+      passed_by(grant->how, grant->take, "a path is too long", ERROR_FILENAME_EXCED_RANGE);
+      continue;
+    }
     path[length] = L'\\';
     wcscpy(path + length + 1, found.cFileName);
     BOOL folder = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -338,16 +360,16 @@ static void walk(wchar_t *path, size_t length, const grant_t *grant) {
     right_t rights[2];
     for (int box = 0; box < grant->box_count; box += 1) {
       rights[box].sid = grant->boxes[box];
-      rights[box].mask = grant->mask;
+      rights[box].mask = grant->masks[box];
       rights[box].flags = (BYTE)(INHERITED_ACE | (folder ? BELOW : 0));
     }
-    set_rights(path, rights, grant->take ? 0 : grant->box_count, (PSID *)grant->boxes, grant->box_count, FALSE);
+    set_rights(path, rights, grant->take ? 0 : grant->box_count, (PSID *)grant->boxes, grant->box_count, grant->how);
     if (folder && !link) walk(path, length + 1 + name, grant);
     path[length] = 0;
   } while (FindNextFileW(search, &found));
   DWORD error = GetLastError();
   FindClose(search);
-  if (error != ERROR_NO_MORE_FILES) fail(FAULT_RIGHTS, "a folder can't be listed to its end", error);
+  if (error != ERROR_NO_MORE_FILES) passed_by(grant->how, grant->take, "a folder can't be listed to its end", error);
 }
 
 // Two starts at once, of one window or of two: one does it, one waits.
@@ -370,14 +392,14 @@ static void next_turn(HANDLE turn) {
 // into the folder of the old one as a second name of a file from elsewhere,
 // and a file keeps its own list under every name.
 static BOOL ready(const wchar_t *path, size_t length, const right_t *rights, int count, const grant_t *grant, const wchar_t *program) {
-  if (!set_rights(path, rights, count, (PSID *)grant->boxes, grant->box_count, TRUE)) return FALSE;
+  if (!set_rights(path, rights, count, (PSID *)grant->boxes, grant->box_count, LOOK)) return FALSE;
   // After the four signs for a long path, which the program's has not.
   if (!program || wcslen(program) <= length - 4 || _wcsnicmp(program, path + 4, length - 4) || program[length - 4] != L'\\') return TRUE;
   // Not there at all is Windows' to say, at the start.
   if (GetFileAttributesW(program) == INVALID_FILE_ATTRIBUTES) return TRUE;
   right_t own[2];
-  for (int box = 0; box < grant->box_count; box += 1) own[box] = (right_t){ grant->boxes[box], grant->mask, INHERITED_ACE };
-  return set_rights(program, own, grant->box_count, (PSID *)grant->boxes, grant->box_count, TRUE);
+  for (int box = 0; box < grant->box_count; box += 1) own[box] = (right_t){ grant->boxes[box], grant->masks[box], INHERITED_ACE };
+  return set_rights(program, own, grant->box_count, (PSID *)grant->boxes, grant->box_count, LOOK);
 }
 
 // A folder's own rights are set last, after everything below it, so they also
@@ -408,8 +430,12 @@ static void grant_folder(const folder_t *folder, PSID box, const wchar_t *progra
   if (!(keeps & FILE_PERSISTENT_ACLS)) fail(FAULT_RIGHTS, "a folder's disk keeps no rights", 0);
 
   // Each right is given twice: to the box, and to the name that Windows' second
-  // look at a program's rights knows. A box's can't be on that list.
-  grant_t grant = { { box, ours() }, 2, MAY_READ, take };
+  // look at a program's rights knows. A box's can't be on that list. That name
+  // is every box's, so it says nothing of who may do what: in a runnable's
+  // folders it may always do everything, and what is given to the box decides.
+  // A box that only reads a folder would take the writing from the next one
+  // otherwise.
+  grant_t grant = { { box, ours() }, 2, { MAY_READ, MAY_WRITE | DELETE }, TRY, take };
   static DWORD every_small[SECURITY_MAX_SID_SIZE / sizeof(DWORD)];
   if (folder->kind == SHARE) {
     // Any box of ours may read these: they hold nothing of the person's, and
@@ -418,19 +444,21 @@ static void grant_folder(const folder_t *folder, PSID box, const wchar_t *progra
     if (!ConvertStringSidToSidW(L"S-1-15-2-2", &sid) || !CopySid(sizeof every_small, every_small, sid)) fail(FAULT_RIGHTS, "the name of every small box", GetLastError());
     LocalFree(sid);
     grant.boxes[0] = every_small;
+    // No program of theirs made anything in there, so each file has to work.
+    grant.masks[1] = MAY_READ;
+    grant.how = GIVE;
   }
-  right_t rights[4];
+  right_t rights[3];
   int count = 0;
   if (folder->kind == WRITE || folder->kind == ONCE) {
-    grant.mask = MAY_WRITE | DELETE;
+    grant.masks[0] = MAY_WRITE | DELETE;
     // The folder itself can't be deleted or renamed from inside.
-    for (int at = 0; at < grant.box_count; at += 1) {
-      rights[count++] = (right_t){ grant.boxes[at], MAY_WRITE, 0 };
-      rights[count++] = (right_t){ grant.boxes[at], MAY_WRITE | DELETE, BELOW | INHERIT_ONLY_ACE };
-    }
+    rights[count++] = (right_t){ grant.boxes[0], MAY_WRITE, 0 };
+    rights[count++] = (right_t){ grant.boxes[0], MAY_WRITE | DELETE, BELOW | INHERIT_ONLY_ACE };
   } else {
-    for (int at = 0; at < grant.box_count; at += 1) rights[count++] = (right_t){ grant.boxes[at], MAY_READ, BELOW };
+    rights[count++] = (right_t){ grant.boxes[0], MAY_READ, BELOW };
   }
+  rights[count++] = (right_t){ grant.boxes[1], grant.masks[1], BELOW };
   if (take) count = 0;
 
   if (!again && !take && ready(path, length, rights, count, &grant, program)) return;
@@ -439,8 +467,10 @@ static void grant_folder(const folder_t *folder, PSID box, const wchar_t *progra
   for (size_t at = 4; at < length; at += 1) mark = (mark ^ (unsigned long long)towlower(path[at])) * 1099511628211ull;
   HANDLE turn = my_turn(mark, FAULT_RIGHTS, "another start holds a folder's rights");
   if (again || take || !ready(path, length, rights, count, &grant, program)) {
+    // Taken back, the folder's own go first: whatever happens on the way, nothing new in it gets any.
+    if (take) set_rights(path, rights, count, grant.boxes, grant.box_count, GIVE);
     walk(path, length, &grant);
-    set_rights(path, rights, count, grant.boxes, grant.box_count, FALSE);
+    set_rights(path, rights, count, grant.boxes, grant.box_count, GIVE);
   }
   next_turn(turn);
 }

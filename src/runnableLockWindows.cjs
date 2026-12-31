@@ -50,6 +50,8 @@ const END_WAIT_MS = 5000;
 const PROBE_LIMIT_MS = 20_000;
 /** A folder of 5000 files, with a virus scanner looking on. */
 const TAKE_LIMIT_MS = 60_000;
+/** What Windows says when another program holds a file. */
+const HELD = new Set(["EBUSY", "EPERM", "EACCES"]);
 /** What the self-test has to answer yes to, and what it must not. */
 const OPEN = Object.freeze(["writesOwn", "startsOwn"]);
 const SHUT = Object.freeze([
@@ -193,7 +195,8 @@ function createWindowsLock(deps) {
    * from starting.
    */
   function place() {
-    if (placed) return placed;
+    // A virus scanner may have taken one away since.
+    if (placed && Object.values(placed).every((file) => fs.existsSync(file))) return placed;
     const { bin } = deps;
     const put = (name) => {
       const bytes = fs.readFileSync(path.join(source, name));
@@ -280,7 +283,9 @@ function createWindowsLock(deps) {
       if (knocks > 0) faults.push("reachesApp");
       return faults.length === 0 ? { ok: true } : refusal("lock", [...new Set(faults)].join(", "));
     } catch (error) {
-      return refusal("lock", String(error?.code ?? error?.message ?? error).slice(0, 200));
+      // Another program had one of the lock's files for a moment: that says
+      // nothing of the lock, and is asked again.
+      return refusal(HELD.has(error?.code) ? "slow" : "lock", String(error?.code ?? error?.message ?? error).slice(0, 200));
     } finally {
       for (const server of servers) server.close();
       await fsp.rm(room, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => undefined);

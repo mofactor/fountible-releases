@@ -38,6 +38,9 @@ function vcvars() {
   return file;
 }
 
+/** What lock.c's `walk` may need at the bottom of the deepest folder Windows can name. Only asked for, not used up. */
+const STACK_BYTES = 64 * 1024 * 1024;
+
 /** The words for Microsoft's compiler: every guard it has, no other library. */
 export const clWords = ({ exe, objects, bench, program = LOCK }) => [
   "/nologo", "/std:c11", "/utf-8", "/W4", "/O1", "/MT", "/GS", "/guard:cf", "/DUNICODE", "/D_UNICODE",
@@ -45,7 +48,7 @@ export const clWords = ({ exe, objects, bench, program = LOCK }) => [
   `/Fo${objects}\\`, `/Fe${exe}`, path.join(here, `${program.name}.c`),
   "/link",
   // No console, and so no window of one, whoever starts it.
-  ...(program.loaded ? ["/DLL", `/IMPLIB:${objects}\\${program.name}.lib`] : ["/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup"]),
+  ...(program.loaded ? ["/DLL", `/IMPLIB:${objects}\\${program.name}.lib`] : ["/SUBSYSTEM:WINDOWS", "/ENTRY:wmainCRTStartup", `/STACK:${STACK_BYTES}`]),
   "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT", "/GUARD:CF", "/CETCOMPAT", "/INCREMENTAL:NO", "/Brepro",
   // Its own libraries come from Windows' folder only, not from next to it.
   "/DEPENDENTLOADFLAG:0x800",
@@ -79,7 +82,7 @@ function compile({ program, exe, bench, zig }) {
     }
     return execFileSync(
       zig,
-      ["cc", "-target", "x86_64-windows-gnu", "-std=c11", "-Wall", "-Wextra", "-O2", ...(program.loaded ? ["-shared"] : ["-municode", "-Wl,--subsystem,windows"]), ...(bench ? ["-DLOCK_BENCH"] : []),
+      ["cc", "-target", "x86_64-windows-gnu", "-std=c11", "-Wall", "-Wextra", "-O2", ...(program.loaded ? ["-shared"] : ["-municode", "-Wl,--subsystem,windows", `-Wl,--stack,${STACK_BYTES}`]), ...(bench ? ["-DLOCK_BENCH"] : []),
         "-o", exe, path.join(here, `${program.name}.c`), ...program.libraries.map((name) => `-l${name}`)],
       { cwd: work, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
     );

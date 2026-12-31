@@ -233,6 +233,13 @@ static int leave(const wchar_t *folder) {
   return 0;
 }
 
+// A file whose list of rights nobody may change, the one it belongs to neither.
+static int stubborn(const wchar_t *folder) {
+  SECURITY_ATTRIBUTES attributes = { sizeof attributes, NULL, FALSE };
+  if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FR;;;OW)", SDDL_REVISION_1, &attributes.lpSecurityDescriptor, NULL)) return 1;
+  return fill(joined(folder, L"stubborn.txt"), &attributes) ? 0 : 1;
+}
+
 // ------------------------------------------------------ what Windows does for it
 
 static const wchar_t *own_folder, *library, *internet_name, *address, *made_up_link, *command;
@@ -426,6 +433,7 @@ int wmain(int count, wchar_t **words) {
   else if (count == 2 && !wcscmp(words[1], L"nothing")) end = 0;
   else if (count >= 3 && !wcscmp(words[1], L"pings")) end = pings(count - 2, words + 2);
   else if (count == 3 && !wcscmp(words[1], L"leave")) end = leave(words[2]);
+  else if (count == 3 && !wcscmp(words[1], L"stubborn")) end = stubborn(words[2]);
   else if (count >= 2 && !wcscmp(words[1], L"out")) {
     for (int at = 2; at + 1 < count; at += 2) {
       const wchar_t **place = !wcscmp(words[at], L"--own") ? &own_folder : !wcscmp(words[at], L"--library") ? &library : !wcscmp(words[at], L"--name") ? &internet_name :

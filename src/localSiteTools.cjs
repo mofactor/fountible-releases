@@ -559,7 +559,8 @@ async function ensureProgram(file, { url, sha256, entry }, { name, maxBytes, tmp
   // Startup clears tmp after a crash, including an interrupted download.
   const temp = path.join(tmp, `${name}-${crypto.randomBytes(6).toString("hex")}.partial`);
   try {
-    await fetchBytes(url, { file: temp, maxBytes, timeoutMs: 5 * 60_000 });
+    // Node is about 90 MB: half an hour lets a slow line bring it. A dead one ends after IDLE_MS.
+    await fetchBytes(url, { file: temp, maxBytes, timeoutMs: 30 * 60_000 });
     if (entry) await fsp.writeFile(temp, fromZip(await fsp.readFile(temp), entry, maxBytes));
     if (!(await verified(temp, sha256, maxBytes))) throw new ToolsError("tools", `${name}-integrity`);
     await fsp.rename(temp, file);

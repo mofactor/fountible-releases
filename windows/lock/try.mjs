@@ -41,7 +41,7 @@ const { commandForSh } = require("../../src/runnableShell.cjs");
 export const TRY_FILES = Object.freeze([
   "windows/lock/lock.c", "windows/lock/pipes.c", "windows/lock/start.cjs", "windows/lock/build.mjs", "windows/lock/try.mjs", "windows/lock/reach.c",
   "src/runnableLockWindows.cjs", "src/renameFile.cjs", "src/runnableShell.cjs", "src/runnableStore.cjs", "src/localSiteTools.cjs", "src/localSitePaths.cjs",
-  "src/runnableBin/build.mjs", "src/runnableBin/copy.mjs", "src/runnableBin/files.mjs", "src/runnableBin/keep.mjs",
+  "src/runnableBin/build.mjs", "src/runnableBin/copy.mjs", "src/runnableBin/files.mjs", "src/runnableBin/keep.mjs", "src/runnableBin/starts.mjs",
   "src/runnableKit/package.json", "src/runnableKit/package-lock.json",
 ]);
 
@@ -152,7 +152,7 @@ export async function tryAll({ made, room, disks, later, share, keep = () => und
   for (const folder of [bin, kit, work, temp, outside, tools]) fs.mkdirSync(folder, { recursive: true });
   const node = path.join(tools, path.basename(process.execPath));
   fs.copyFileSync(process.execPath, node);
-  for (const name of ["build.mjs", "copy.mjs", "files.mjs", "keep.mjs"]) fs.copyFileSync(path.join(app, "src", "runnableBin", name), path.join(bin, name));
+  for (const name of ["build.mjs", "copy.mjs", "files.mjs", "keep.mjs", "starts.mjs"]) fs.copyFileSync(path.join(app, "src", "runnableBin", name), path.join(bin, name));
   const secret = path.join(outside, "secret.txt");
   fs.writeFileSync(secret, "secret");
   // The bench's own hands (reach.c), where a box may read them.
@@ -263,6 +263,9 @@ export async function tryAll({ made, room, disks, later, share, keep = () => und
     note("around the bench", lines((await plainly(reach, ["around"])).out));
     const first = await time("first start, with the rights on Node's folder", () => script("console.log(1 + 1)", { bare: true }));
     must("a program starts in the lock", first.out.trim() === "2", said(first));
+    // What the app asks before it offers a full app (runnables.cjs `tryNode`).
+    const seen = await go({ args: [path.join(bin, "starts.mjs")], cwd: temp });
+    must("the app sees Node and its programs start", JSON.parse(seen.out || "{}").ok === true, seen.out || said(seen));
     note("around a program in the lock", lines((await go({ program: reach, args: ["around"] })).out));
     const profileless = await go({ profile: lock.lockProfile({ name: "noprofile", folder: work, temp, reads: shared, shared }), skip: ["profile"], bare: true, args: ["-p", "1"] });
     note("a box starts without a folder of Windows' own", profileless.out.trim() === "1" ? true : said(profileless));
@@ -658,6 +661,38 @@ export async function tryAll({ made, room, disks, later, share, keep = () => und
     const other = lock.lockProfile({ name: "own", folder: temp, temp, reads: shared, shared });
     const later = await script(look, { profile: other, args: [fresh], cwd: temp });
     must("no box has a right on a kept build", ![bros, later].some((end) => end.out.trim() === "open" || end.out === ""), [bros.out.trim() || said(bros), later.out.trim() || said(later)]);
+
+    // The box that keeps a build only reads what was built.
+    const [some] = fs.readdirSync(out).filter((name) => fs.statSync(path.join(out, name)).isFile());
+    const tries = await script(`
+      const fs = require("node:fs"), path = require("node:path"), [folder, name] = process.argv.slice(1), got = {};
+      for (const [what, work] of Object.entries({ reads: () => fs.readFileSync(path.join(folder, name)), adds: () => fs.writeFileSync(path.join(folder, "his.txt"), "x"), changes: () => fs.appendFileSync(path.join(folder, name), "x"), deletes: () => fs.rmSync(path.join(folder, name)) })) { try { work(); got[what] = true; } catch (error) { got[what] = error.code; } }
+      console.log(JSON.stringify(got));
+    `, { profile: keeping, args: [out, some], cwd: fresh });
+    const got = JSON.parse(tries.out || "{}");
+    must("a folder that is only read can't be changed", got.reads === true && [got.adds, got.changes, got.deletes].every((word) => typeof word === "string"), tries.out ? got : said(tries));
+
+    // Played, then changed, played again and finished: each is a build into the same folder, and each was kept.
+    const main = path.join(work, "src", "main.tsx");
+    const rounds = [];
+    for (const word of ["second", "third"]) {
+      fs.writeFileSync(main, `${page["src/main.tsx"]}\nconsole.log("${word}");`);
+      const built = await time(`the ${word} build`, () => go({ args: [path.join(bin, "build.mjs"), work, out, temp, libraries], cwd: temp, limitMs: 100_000 }));
+      const next = path.join(thing, "builds", `new-${word}`);
+      fs.mkdirSync(next);
+      const again = await go({ profile: lock.lockProfile({ name: "own", folder: next, temp: next, reads: [...shared, out], shared, once: true }), args: [path.join(bin, "keep.mjs"), out, next], cwd: next });
+      const has = Object.keys(hashes(next)).filter((name) => name.endsWith(".js")).some((name) => fs.readFileSync(path.join(next, name), "utf8").includes(word));
+      rounds.push(JSON.parse(built.out || "{}").ok === true && JSON.parse(again.out || "{}").ok === true && has ? true : [built.out.slice(0, 300) || said(built), again.out.slice(0, 200) || said(again), has]);
+    }
+    must("the same app is built and kept again and again", rounds.every((round) => round === true), rounds);
+    fs.writeFileSync(main, page["src/main.tsx"]);
+
+    // Finishing also copies what he works in. He goes on there afterwards.
+    const kept2 = path.join(thing, "works-new-1");
+    fs.mkdirSync(kept2);
+    const copied = await go({ profile: lock.lockProfile({ name: "own", folder: kept2, temp: kept2, reads: [...shared, work], shared, once: true }), args: [path.join(bin, "copy.mjs"), work, kept2], cwd: kept2 });
+    const goes = await time("the start after a finish", () => script("const fs = require('node:fs'); fs.appendFileSync('src/main.tsx', '\\n'); fs.writeFileSync('new.txt', 'x'); fs.rmSync('new.txt'); fs.renameSync('src/style.css', 'src/s.css'); fs.renameSync('src/s.css', 'src/style.css'); console.log('goes on')"));
+    must("he works on in a folder that was copied", JSON.parse(copied.out || "{}").ok === true && goes.out.trim() === "goes on", [copied.out.slice(0, 200) || said(copied), said(goes)]);
   });
 
   // What Revert does with the folders (runnableStore.cjs `replaceFolder`): the
@@ -704,6 +739,24 @@ export async function tryAll({ made, room, disks, later, share, keep = () => und
     const mine = names.filter((name) => fs.readFileSync(path.join(left, name), "utf8").startsWith("his"));
     must("a folder put aside is shut whatever is in it", names.length > 0 && before.length > 0 && taken && after.length === 0 && mine.length === names.length, { before, taken, after, mine });
     note("files with lists of their own that a program could make", made);
+  });
+
+  // What a program of his can leave to be in the way of the next one.
+  await part("no file or folder stops the next start", async () => {
+    const own = path.join(place("things", "five"), "work");
+    fs.mkdirSync(own, { recursive: true });
+    const profile = box("five", { folder: own });
+    const made = await go({ profile, program: reach, args: ["stubborn", own], cwd: temp });
+    // Each folder in the last one, deeper than a program's stack goes by itself.
+    const deep = await script("const fs = require('node:fs'), root = '\\\\\\\\?\\\\' + process.argv[1]; let at = root, made = 0; try { for (; made < 9000; made += 1) fs.mkdirSync(at += '\\\\d'); } catch (error) { console.error(error.code); } console.log(made)", { profile, args: [own], cwd: temp, limitMs: 60_000 });
+    note("folders in folders", Number(deep.out) || said(deep));
+    // The folder's own right goes, so the next start gives all of them again.
+    const taken = await time("taking a right back in a deep folder", () => lock.takeBack("five", own, run));
+    const next = await time("a start in a deep folder", () => script("require('node:fs').writeFileSync('still.txt', 'his'); console.log('starts')", { profile, cwd: own, limitMs: 60_000 }));
+    must("no file or folder stops the next start", made.code === 0 && Number(deep.out) > 2000 && next.out.trim() === "starts", { made: said(made), deep: said(deep), next: said(next) });
+    note("such a folder's rights can all be taken back", taken);
+    // From the bottom up: what removes the bench's folders at the end may not go this deep.
+    for (let left = Number(deep.out); left > 0; left -= 1) fs.rmdirSync(`\\\\?\\${own}${"\\d".repeat(left)}`);
   });
 
   await part("sharp makes a picture", async () => {
@@ -904,13 +957,14 @@ export async function tryAll({ made, room, disks, later, share, keep = () => und
         await tried("ignore", () => new Promise((resolve) => cp.spawn(node, ["-e", "console.log(1)"], { stdio: "ignore" }).on("close", (code) => resolve(code === 0))));
         await tried("spawnSync", () => cp.spawnSync(node, ["-e", "process.stdin.pipe(process.stdout)"], { input: "words", encoding: "utf8", timeout: 8000 }).stdout === "words");
         await tried("inside a worker", () => new Promise((resolve) => new Worker("require('node:child_process').execFile(process.execPath, ['-p', '1'], (e, o) => require('node:worker_threads').parentPort.postMessage(o.trim() === '1'))", { eval: true }).on("message", resolve)));
+        await tried("handed on", () => new Promise((resolve) => { const a = cp.spawn(node, ["-e", "process.stdin.pipe(process.stdout)"]); const b = cp.spawn(node, ["-e", "process.stdin.pipe(process.stdout)"], { stdio: [a.stdout, "pipe", "ignore"] }); let got = ""; b.stdout.on("data", (d) => got += d); b.on("close", () => resolve(got === "words")); a.stdin.end("words"); }));
         await tried("exec through cmd", async () => (await promisify(cp.exec)("echo hello")).stdout.trim() === "hello");
         console.log(JSON.stringify(out));
         process.exit();
       })();
     `, { limitMs: 60_000 });
     const got = JSON.parse(answer.out || "{}");
-    must("child programs work from a script", ["spawn", "execFile", "ignore", "spawnSync", "inside a worker"].every((name) => got[name] === true), Object.keys(got).length ? got : said(answer));
+    must("child programs work from a script", ["spawn", "execFile", "ignore", "spawnSync", "inside a worker", "handed on"].every((name) => got[name] === true), Object.keys(got).length ? got : said(answer));
     note("child programs", got);
     // One that isn't Node starts another in each of the usual ways.
     const again = await go({ program: reach, args: ["child"] });
