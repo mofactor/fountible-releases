@@ -344,6 +344,24 @@ static DWORD ping(void) {
   return IcmpSendEcho(line, htonl(INADDR_LOOPBACK), "x", 1, NULL, answer, sizeof answer, 2000) > 0 ? 0 : GetLastError();
 }
 
+// The same to the addresses it is given: this PC's own, its router's, one far away.
+static int pings(int count, wchar_t **addresses) {
+  for (int at = 0; at < count; at += 1) {
+    BYTE answer[sizeof(ICMP_ECHO_REPLY) + 64];
+    unsigned part[4];
+    char name[40];
+    snprintf(name, sizeof name, "ping%d", at);
+    HANDLE line = IcmpCreateFile();
+    if (swscanf(addresses[at], L"%u.%u.%u.%u", part, part + 1, part + 2, part + 3) != 4) return failed("an address");
+    if (line == INVALID_HANDLE_VALUE) say_number(name, GetLastError());
+    else if (IcmpSendEcho(line, htonl(part[0] << 24 | part[1] << 16 | part[2] << 8 | part[3]), "x", 1, NULL, answer, sizeof answer, 3000) == 0) say_number(name, GetLastError());
+    // An answer may also say that nobody could be reached.
+    else if (((ICMP_ECHO_REPLY *)answer)->Status) say_number(name, ((ICMP_ECHO_REPLY *)answer)->Status);
+    else say(name, "yes");
+  }
+  return 0;
+}
+
 // The bench looks whether Windows' own service went and asked for the name. Here
 // "no such name" is an answer from outside too.
 static DWORD name_asked(void) {
@@ -465,6 +483,7 @@ int wmain(int count, wchar_t **words) {
   else if (count == 2 && !wcscmp(words[1], L"rights")) end = rights();
   else if (count == 2 && !wcscmp(words[1], L"child")) end = child();
   else if (count == 2 && !wcscmp(words[1], L"nothing")) end = 0;
+  else if (count >= 3 && !wcscmp(words[1], L"pings")) end = pings(count - 2, words + 2);
   else if (count == 3 && !wcscmp(words[1], L"leave")) end = leave(words[2]);
   else if (count >= 2 && !wcscmp(words[1], L"out")) {
     for (int at = 2; at + 1 < count; at += 2) {

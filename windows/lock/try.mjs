@@ -86,8 +86,7 @@ const flag = (name) => {
 /** What the report says when the lock as it ships keeps everything from starting. */
 const INSTEAD = "ALL THE REST IS TRIED IN";
 /** Kinds of box, the most shut first (lock.c, `kind_of_box`). */
-const KINDS = [["small", "few", "registry", "doors"], ["small", "few", "registry", "also:person"], ["small", "few", "registry", "also:S-1-5-4"], ["small", "few", "registry", "also:S-1-2-0"], ["small", "few", "registry", "also:S-1-2-1"],
-  ["small", "few", "people", "registry", "also:S-1-5-15"], ["small", "few", "registry", "also:S-1-5-113"], ["small", "few", "people", "registry", "also:S-1-5-4", "also:S-1-2-0", "also:S-1-2-1", "also:S-1-5-15", "also:S-1-5-113", "also:S-1-5-64-10"], ["small", "names", "registry"]];
+const KINDS = [["small", "few", "registry", "also:box"], ["small", "few", "nobody", "registry", "also:box"], ["small", "few", "registry", "also:box", "also:S-1-15-2-2"], ["small", "few", "nobody", "registry"], ["small", "few", "registry"], ["small", "names", "registry"]];
 /** A line of trouble, among others that a program says at its end. */
 const TELLS = /error|lock:|assert|\bsh(?:\.exe)?: /i;
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -173,18 +172,19 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
   let chosen = instead;
   /** The words for one start. `skip` leaves a part of the lock out and `kind`
    *  takes another box: only the bench's own build knows those. */
-  function wordsFor(profile, program, args, { skip = [], kind = chosen } = {}) {
-    const other = [...(kind === null ? [] : ["none", ...kind].flatMap((what) => (what.startsWith("also:") ? ["--also", what.slice(5)] : what === "tell" ? ["--tell", "all"] : ["--kind", what]))), ...skip.flatMap((what) => ["--skip", what])];
-    const from = other.length > 0 ? bench : lock;
+  function wordsFor(profile, program, args, { skip = [], kind = chosen, by = lock } = {}) {
+    const other = [...(kind === null ? [] : ["none", ...kind].flatMap((what) => (what.startsWith("also:") ? ["--also", what.slice(5)] : ["--kind", what]))), ...skip.flatMap((what) => ["--skip", what])];
+    const from = other.length > 0 ? bench : by;
     const locked = from.lockedStart(profile, program, args);
     if (!profile.includes('"take"')) locked.args.splice(1, 0, ...other);
     return { from, locked };
   }
   const endStart = (pid) => Promise.all([lock.groups.end(pid), bench.groups.end(pid)]);
-  /** One start in the lock, with all it says. `bare` leaves out what start.cjs mends. */
-  function go({ profile = box(), program = node, args = [], skip, kind, bare = false, input, limitMs = 20_000, cwd = work, env = {}, shell, started }) {
-    const { from, locked } = wordsFor(profile, program, args, { skip, kind });
-    const whole = { ...from.lockedEnv({ temp, node, shell }), ...env };
+  /** One start in the lock, with all it says. `bare` leaves out what start.cjs
+   *  mends, `by` and `places` are another copy of the lock and its folders. */
+  function go({ profile = box(), program = node, args = [], skip, kind, by, places = { temp, node }, bare = false, input, limitMs = 20_000, cwd = work, env = {}, shell, started }) {
+    const { from, locked } = wordsFor(profile, program, args, { skip, kind, by });
+    const whole = { ...from.lockedEnv({ ...places, shell }), ...env };
     if (bare) delete whole.NODE_OPTIONS;
     return new Promise((resolve) => {
       const began = performance.now();
@@ -305,10 +305,13 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     note("the person's screen, before", (await plainly(reach, ["rights"])).out.trim().split(/\r?\n/));
     const CHILD = "require('node:child_process').execFile(process.execPath, ['-p', '1'], (error, out) => { console.log(error ? error.code : out.trim()); process.exit(); })";
     const found = [];
+    const mine = Object.values(os.networkInterfaces()).flat().find((at) => at.family === "IPv4" && !at.internal)?.address ?? "127.0.0.1";
+    const near = ["127.0.0.1", mine, mine.replace(/\d+$/, "1"), "1.1.1.1"];
+    note("pings outside the lock", lines((await plainly(reach, ["pings", ...near])).out));
     const one = async (kind) => {
       const name = kind.join("+");
       const [starts, child, again, got] = [await script("console.log(1 + 1)", { kind, bare: true }), await script(CHILD, { kind }), await go({ kind, program: reach, args: ["child"] }), await ask({ kind }, fs.mkdirSync(path.join(temp, `asks-${name}`.replaceAll(":", "")), { recursive: true }))];
-      if (kind.includes("doors")) note(`doors ${name}`, (await script("console.log(1 + 1)", { kind: [...kind, "tell"], bare: true })).err.trim().split(/\r?\n/));
+      note(`pings ${name}`, lines((await go({ kind, program: reach, args: ["pings", ...near] })).out));
       const asked = ["out", "--own", work, "--library", path.join(bin, "files.mjs"), "--name", "kind.example.com", "--url", "http://127.0.0.1:9/", "--link", `runnable-try:in-${name}`, "--command", "cmd.exe /c exit"];
       const answers = await go({ kind, program: reach, args: asked, limitMs: 60_000 });
       const wrong = got.ok ? faultsOf(got) : [String(got.detail)];
@@ -907,8 +910,9 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     const elsewhere = plot("elsewhere", { "stays.txt": "x" });
     fs.symlinkSync(elsewhere, path.join(folder, "node_modules"), "junction");
     const begun = await fileTool(folder, { op: "begin", name: "Linked" });
-    must("a wrong link is removed, and nothing it leads to", begun.ok === true && !fs.existsSync(path.join(folder, "node_modules")) && fs.existsSync(path.join(elsewhere, "stays.txt")), words(begun));
-    must("the app then makes the right one", (await lock.linkLibraries(folder, libraries)) === true && fs.existsSync(path.join(folder, "node_modules", "three", "package.json")));
+    must("a program of the lock leaves a link alone", begun.ok === true && fs.existsSync(path.join(folder, "node_modules", "stays.txt")), words(begun));
+    must("the app makes the right one of it", (await lock.linkLibraries(folder, libraries)) === true && fs.existsSync(path.join(folder, "node_modules", "three", "package.json")));
+    must("nothing a wrong link leads to is removed", fs.existsSync(path.join(elsewhere, "stays.txt")));
     const again = await fileTool(folder, { op: "begin", name: "Linked" });
     must("the right one stays", again.ok === true && fs.existsSync(path.join(folder, "node_modules", "three")), words(again));
     must("deleting the folder leaves the libraries", gone(folder) === true && fs.existsSync(path.join(libraries, "three", "package.json")));
@@ -957,21 +961,26 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
     // The app's own way to it: from its maker, checked, alone in its folder.
     const own = createSiteTools({ folder: path.join(room, "tools"), binary: node });
     const shell = await time("fetching the shell", async () => (await own.ensure({ only: "shell" })).binary);
-    // The spare one doesn't know letters of other languages (localSiteTools.cjs).
+    // The spare one doesn't know letters of other languages (localSiteTools.cjs):
+    // it is tried in folders without any.
     const plain = path.basename(path.dirname(shell)).endsWith("-plain");
     note("the shell came from", plain ? "the second place" : "its maker");
-    const all = [...shared, path.dirname(shell)];
-    const profile = box("try", { reads: all, shared: all });
-    const folder = path.join(work, "commands");
-    fs.mkdirSync(folder);
-    const start = (words) => go({ profile, program: shell, shell, cwd: folder, limitMs: 30_000, ...words });
+    const flat = (...names) => path.join(room, "flat", ...names);
+    const folder = plain ? flat("work", "commands") : path.join(work, "commands");
+    fs.mkdirSync(folder, { recursive: true });
+    if (plain) for (const [from, to] of [[bin, "bin"], [tools, "tools"], [temp, "tmp"]]) to === "tmp" ? fs.mkdirSync(flat(to)) : fs.cpSync(from, flat(to), { recursive: true });
+    const all = [...(plain ? [flat("bin"), flat("tools")] : shared), path.dirname(shell)];
+    const places = plain ? { temp: flat("tmp"), node: flat("tools", path.basename(node)) } : { temp, node };
+    const profile = plain ? box("flat", { folder: flat("work"), temp: places.temp, reads: all, shared: all }) : box("try", { reads: all, shared: all });
+    const by = plain ? createWindowsLock({ source: path.join(made, "ship"), bin: flat("bin") }) : lock;
+    const start = (words) => go({ profile, by, places, program: shell, shell, cwd: folder, limitMs: 30_000, ...words });
     const command = (text) => start(commandForSh(text));
     const first = await time("the shell's first start", () => command("echo hi"));
     must("the shell starts in the lock", first.code === 0 && first.out === "hi\n", said(first));
     const wrong = {};
     for (const [name, [text, says, ends = 0]] of Object.entries(SHELL_TRIES)) {
-      const end = await command(text);
-      if (plain && /[^\u0000-\u007f]/.test(text)) continue;
+      const end = await command(plain ? text.replaceAll("\u00e9\u4e2d", "e") : text);
+      if (plain && /names outside/.test(name)) continue;
       if (end.code !== ends || end.late || end.out !== says) wrong[name] = { ended: said(end), said: end.out.replace(/[A-Za-z]:[\\/][^'"\n]*[\\/]/g, "").slice(0, 80) };
     }
     must("his commands run in the small sh", Object.keys(wrong).length === 0, wrong);
@@ -1000,16 +1009,17 @@ export async function tryAll({ made, room, disks, later, share, instead = null, 
   // Whether real work goes on in the other kinds of box too.
   await part("real work in each kind of box", async () => {
     const own = createSiteTools({ folder: path.join(room, "tools"), binary: node });
-    const shell = await own.ensure({ only: "shell" }).then((made) => made.binary, () => null);
+    const found = await own.ensure({ only: "shell" }).then((made) => made.binary, () => null);
+    const shell = found && !path.basename(path.dirname(found)).endsWith("-plain") ? found : null;
     for (const kind of KINDS) {
       const name = kind.join("+");
       const there = { kind, limitMs: 40_000 };
       if ((await script("console.log(1 + 1)", { ...there, bare: true })).out.trim() !== "2") continue;
-      const built = await go({ ...there, args: [path.join(bin, "build.mjs"), work, path.join(temp, `out-${name}`), temp, libraries], cwd: temp });
+      const built = await go({ ...there, args: [path.join(bin, "build.mjs"), work, path.join(temp, `out-${name}`.replaceAll(":", "")), temp, libraries], cwd: temp });
       const drawn = await script("require('sharp')({ create: { width: 8, height: 8, channels: 3, background: '#f60' } }).png().toBuffer().then((made) => console.log(made.length), (error) => console.log(error.message.split('\\n')[0]))", there);
       const all = [...shared, ...(shell ? [path.dirname(shell)] : [])];
       const typed = shell ? await go({ ...there, profile: box("try", { reads: all, shared: all }), program: shell, shell, ...commandForSh("echo one | tr o 0; node -p 1") }) : null;
-      const linked = path.join(room, `linked-${name}`);
+      const linked = path.join(room, `linked-${name}`.replaceAll(":", ""));
       fs.mkdirSync(linked);
       for (const [link, to] of [["wrong", outside], ["right", libraries]]) fs.symlinkSync(to, path.join(linked, link), "junction");
       const links = await script(`
